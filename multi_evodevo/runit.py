@@ -11,7 +11,7 @@ import sqlite3
 import pickle
 import csv
 from operator import itemgetter
-from turtle import pd
+import pandas as pd 
 from numpy.random import RandomState
 import cProfile
 from tqdm import tqdm
@@ -589,7 +589,7 @@ def main():
     data_dir = '../data/'
     io_dir = '../io/'
 
-    thing_to_test = "1"#str(input("What type of experiment do you want to run? (Select one of the following)\n1. Gravi=[]ty\n2. Error Rate\n3. Test simulation with graphics (note: from an existing experiment))\n")).lower()
+    thing_to_test = "3"#str(input("What type of experiment do you want to run? (Select one of the following)\n1. Gravi=[]ty\n2. Error Rate\n3. Test simulation with graphics (note: from an existing experiment))\n")).lower()
 
     if thing_to_test == "1" or thing_to_test == "2":
         if not os.path.isdir(data_dir):
@@ -602,7 +602,7 @@ def main():
             make_filled_db()
 
         pop_num = 60#int(input("What population should be run? "))
-        gen_num = 300#int(input("How many generations should be run? "))
+        gen_num = 100#int(input("How many generations should be run? "))
         #num_trials = int(input("How many independent trials (reps) per condition? "))
         databases_to_export = []  # Track databases for CSV export;
     

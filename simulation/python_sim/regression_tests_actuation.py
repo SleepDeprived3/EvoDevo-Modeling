@@ -100,13 +100,17 @@ def test_mismatched_child_reaches_target_without_slamming():
     robot_id, joint = build_two_body_robot(world, 4.6, 0.05, lower=-3.0, upper=3.0)
     idx = world.joint_indices_map[joint.id]
     torque_cap = world.torque_cap_for_joint(joint)
+    # 2026-10-04: with full-size collision spheres the geometric clamp gives
+    # this tiny child less swing than the old 1.2 rad target, so aim inside
+    # whatever range the clamp left (this test is about tracking, not ROM).
+    target = min(1.2, 0.8 * float(joint.upper_limit))
     for _ in range(300):
-        world.actuate_joint(idx, 1.2, world.dt, torque_cap=torque_cap)
+        world.actuate_joint(idx, target, world.dt, torque_cap=torque_cap)
         p.stepSimulation(physicsClientId=world.client)
     st = p.getJointState(robot_id, idx, physicsClientId=world.client)
     world.disconnect()
     check("mismatched-child (Mechanism 5 repro) reaches target",
-          abs(st[0] - 1.2) < 0.01, f"final_pos={st[0]:.4f}")
+          abs(st[0] - target) < 0.01, f"final_pos={st[0]:.4f} target={target:.4f}")
 
 
 def test_narrow_range_limit_actually_holds():
@@ -134,15 +138,16 @@ def test_light_parent_does_not_float():
     idx = world.joint_indices_map[joint.id]
     torque_cap = world.torque_cap_for_joint(joint)
     base_z = []
+    target = min(1.0, 0.8 * float(joint.upper_limit))  # see 2026-10-04 note above
     for _ in range(1000):
-        world.actuate_joint(idx, 1.0, world.dt, torque_cap=torque_cap)
+        world.actuate_joint(idx, target, world.dt, torque_cap=torque_cap)
         p.stepSimulation(physicsClientId=world.client)
         pos, _ = p.getBasePositionAndOrientation(robot_id, physicsClientId=world.client)
         base_z.append(pos[2])
     st = p.getJointState(robot_id, idx, physicsClientId=world.client)
     world.disconnect()
     check("light-parent/heavy-child converges to held target",
-          abs(st[0] - 1.0) < 0.02, f"final_pos={st[0]:.4f}")
+          abs(st[0] - target) < 0.02, f"final_pos={st[0]:.4f} target={target:.4f}")
     check("light-parent/heavy-child base does not climb (no floating)",
           base_z[-1] <= base_z[0] + 0.05,
           f"base_z[0]={base_z[0]:.3f} base_z[-1]={base_z[-1]:.3f}")

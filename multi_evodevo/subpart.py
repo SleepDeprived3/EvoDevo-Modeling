@@ -149,7 +149,7 @@ class BodyPart(Part):
         size = round((1 + .2 * (self.reg_size[0] - self.reg_size[1])), 3)
         if size < .5:
             size = .5
-        if size > 10:
+        if size > 10: 
             size = 10
         # Resize joint mounts based on number of locations registered
         joint_mounts = len(self.j_mount_loc)

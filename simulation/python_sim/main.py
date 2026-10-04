@@ -146,8 +146,18 @@ def build_blueprint_filenames(io_file, sim_number):
 
 
 
-def run_simulation(io_file, sim_number, gravity, headless=False, max_steps=1000, diagnostics_path=None):
-    """Run the PyBullet physics simulation"""
+def run_simulation(io_file, sim_number, gravity, headless=False, max_steps=1000,
+                    diagnostics_path=None, settle=True, settle_max_steps=None):
+    """Run the PyBullet physics simulation
+
+    settle: if True (default), run a passive pre-episode settle (see
+        PyBulletWorld.settle) after create_robot() and before the scored
+        step loop, so the robot starts from a ~0-potential-energy resting
+        position instead of its raw evolved spawn pose. Set False to
+        reproduce the pre-settle behavior exactly, for A/B comparison.
+    settle_max_steps: step budget passed to PyBulletWorld.settle(); None
+        uses that method's own default (SETTLE_MAX_STEPS).
+    """
 
     # load blueprints / bodies / weights
     files = build_blueprint_filenames(io_file, sim_number)
@@ -190,17 +200,30 @@ def run_simulation(io_file, sim_number, gravity, headless=False, max_steps=1000,
         world.save_position(output_file, completed=False)
         world.disconnect()
         return 0
-    
+
     '''
     # creating sensors
     for sensor in sensors:
         world.add_sensor(sensor)
     '''
 
-    if not headless:        
+    if not headless:
         # disable GUI panel clutter (optional, makes it look cleaner)
         p.configureDebugVisualizer(p.COV_ENABLE_GUI, 0)
-    
+
+    # Passive pre-episode settle ("0-potential-energy start"; see
+    # PyBulletWorld.settle and claude/joint-explosion-investigation.md).
+    # Runs before the scored loop below and before the controller ever
+    # sees a sensor reading, so it has no way to influence what the CTRNN
+    # does during the scored episode -- it only changes the pose/velocity
+    # the scored episode starts from, and where save_position() measures
+    # distance from.
+    if settle:
+        if settle_max_steps is not None:
+            world.settle(max_steps=settle_max_steps)
+        else:
+            world.settle()
+
     # run simulation for all steps
     for step in range(max_steps + 1):
         if not headless:
@@ -266,6 +289,26 @@ def main():
             "PyBulletWorld._record_diagnostics for column meanings."
         )
     )
+    parser.add_argument(
+        "--no-settle",
+        action="store_true",
+        help=(
+            "Skip the passive pre-episode settle (see PyBulletWorld.settle) "
+            "and score the robot's raw evolved spawn pose directly, "
+            "reproducing the pre-settle behavior exactly. Settling is on "
+            "by default; this flag exists for A/B comparison."
+        )
+    )
+    parser.add_argument(
+        "--settle-max-steps",
+        type=int,
+        default=None,
+        help=(
+            "Step budget for the passive settle phase before it is forced "
+            "to stop (default: PyBulletWorld.SETTLE_MAX_STEPS, currently "
+            "400). Ignored if --no-settle is given."
+        )
+    )
 
     args = parser.parse_args()
 
@@ -275,7 +318,9 @@ def main():
         gravity=args.gravity,
         headless=args.headless,
         max_steps=args.steps,
-        diagnostics_path=args.diagnostics
+        diagnostics_path=args.diagnostics,
+        settle=not args.no_settle,
+        settle_max_steps=args.settle_max_steps
     )
 
 

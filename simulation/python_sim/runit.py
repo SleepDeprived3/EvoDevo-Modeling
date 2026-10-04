@@ -10,7 +10,8 @@ import os
 from pathlib import Path
 
 
-def run_simulation_entry(io_file, sim_number, gravity, headless=True, steps=1000, diagnostics_path=None):#diagnostics_path="diagnostics-10.csv"): 
+def run_simulation_entry(io_file, sim_number, gravity, headless=True, steps=1000,
+                          diagnostics_path=None, settle=True, settle_max_steps=None):
     """
     Run the PyBullet physics simulation.
 
@@ -24,6 +25,12 @@ def run_simulation_entry(io_file, sim_number, gravity, headless=True, steps=1000
             path passed through to main.py's --diagnostics (see
             PyBulletWorld._record_diagnostics). None by default -- normal
             evolutionary runs should not pay for this.
+        settle (bool): If True (default), main.py runs its passive
+            pre-episode settle (see PyBulletWorld.settle) before scoring.
+            Pass False to reproduce the pre-settle behavior exactly, for
+            A/B comparison against this fix.
+        settle_max_steps (int): Step budget forwarded to main.py's
+            --settle-max-steps. None uses main.py's own default.
 
     Returns:
         int: Exit code from the simulation
@@ -56,6 +63,11 @@ def run_simulation_entry(io_file, sim_number, gravity, headless=True, steps=1000
 
     if diagnostics_path:
         cmd.extend(["--diagnostics", str(diagnostics_path)])
+
+    if not settle:
+        cmd.append("--no-settle")
+    elif settle_max_steps is not None:
+        cmd.extend(["--settle-max-steps", str(settle_max_steps)])
 
 
     # Run the simulation
@@ -122,6 +134,21 @@ def main():
         default=None,
         help="If given, write a per-step/per-joint diagnostics CSV to this path"
     )
+    parser.add_argument(
+        "--no-settle",
+        action="store_true",
+        help=(
+            "Skip the passive pre-episode settle and score the robot's raw "
+            "evolved spawn pose directly (pre-settle behavior). On by "
+            "default; this flag is for A/B comparison."
+        )
+    )
+    parser.add_argument(
+        "--settle-max-steps",
+        type=int,
+        default=None,
+        help="Step budget for the passive settle phase. Ignored if --no-settle is given."
+    )
 
     args = parser.parse_args()
 
@@ -131,7 +158,9 @@ def main():
         gravity=args.gravity,
         headless=args.headless,
         steps=args.steps,
-        diagnostics_path=args.diagnostics
+        diagnostics_path=args.diagnostics,
+        settle=not args.no_settle,
+        settle_max_steps=args.settle_max_steps
     )
 
 

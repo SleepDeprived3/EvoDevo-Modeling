@@ -23,7 +23,34 @@ from collections import deque
 # ---- All identified part constants ----
 # world properties
 UNITS_TO_RADS = math.pi
-SENSOR_RADIUS = 0.1
+# ---- touch sensors (2026-10-04; see claude/touch-sensing-fix.md) ----
+# Each sensor is a unit direction on its sphere's surface (blueprint mount
+# vector). It responds to any contact point whose direction from the sphere's
+# CENTRE lies within SENSOR_RECEPTIVE_HALF_ANGLE of that direction: a
+# circular receptive field covering a fixed fraction of the body's surface,
+# so its surface radius (~angle * size) scales with body size. Replaces the
+# old fixed +/-0.1 axis-aligned box, which covered ~11 deg of a size-0.5 body
+# but ~1 deg of a size-5 body.
+SENSOR_RECEPTIVE_HALF_ANGLE = math.radians(30.0)
+SENSOR_RECEPTIVE_COS = math.cos(SENSOR_RECEPTIVE_HALF_ANGLE)
+# A contact counts as touch when the surfaces are penetrating or separated by
+# at most this much. Collision spheres are full size (COLLISION_RADIUS_SCALE
+# = 1.0), so this is measured from the body's real surface. Must stay below
+# PyBullet's contact-breaking threshold (0.02 by default) or such points are
+# never reported at all.
+SENSOR_CONTACT_MARGIN = 0.005
+# Sensor output mode:
+#   "phasic" (default) -- rapidly-adapting receptor: outputs 1 for
+#       SENSOR_PULSE_STEPS physics steps whenever contact inside the field
+#       starts OR stops, 0 otherwise (Meissner/Pacinian-like on/off response).
+#   "tonic" -- outputs 1 for as long as contact persists (the pre-2026-10-04
+#       semantics).
+# Neither mode changes the genome: sensor count, mount location and wiring
+# genes are read exactly as before; only what the 0/1 signal means changes.
+SENSOR_MODE = "phasic"
+# ~50 ms at 60 Hz, the order of a rapidly-adapting afferent's on/off burst;
+# also long enough for the downstream CTRNN (tau = 0.1 s) to register it.
+SENSOR_PULSE_STEPS = 3
 DENSITY = 1.9098593171   
 FRICTION = 0.8
 ROLLING_FRICTION = 0.5
@@ -38,6 +65,47 @@ BASE_TORQUE_CONSTANT = MOTOR_MAX_IMPULSE / DT
 # joint speed at this sim's scale.
 MAX_MOTOR_SPEED = 6.0
 JOINT_DAMPING = 0.5
+
+# ---------------------------------------------------------------------------
+# CTRNN neuron dynamics (2026-09-29; see claude/ctrnn-controller-plan.md).
+#
+# The controller's neuron population ("n2n") used to be evaluated as a
+# single one-shot feedforward layer, recomputed from scratch every physics
+# step from that step's sensor readings alone -- no persistent state, no
+# memory, nothing carried from one step to the next (identical to legacy;
+# see legacy-vs-pybullet-comparison.md's Controller/ANN section). Once a
+# robot's contact pattern stabilizes, that made every joint's commanded
+# target mathematically frozen, with nothing able to unstick it -- the
+# documented "joints move, then stop after about a second" symptom.
+#
+# Each neuron is now a leaky integrator (a continuous-time recurrent neural
+# network / CTRNN, the standard ALife/evolutionary-robotics model for this
+# exact problem -- Beer & Gallagher 1992 and its many descendants):
+#
+#     tau * dy_i/dt = -y_i + sum_j(W_ij * sigma(y_j + bias)) + input_i
+#
+# Euler-integrated at the physics dt. This reuses weights_n2n exactly as
+# evolved -- it is already a full N x N matrix (confirmed directly in
+# multi_evodevo/blueprint.py's make_matrix/ann_to_send), so it can already
+# express self-loops and cycles between neurons; no genome change was
+# needed to allow the recurrent connectivity a CTRNN's sustained,
+# self-driven oscillation depends on. See _update_ctrnn_neurons() below.
+#
+# tau/bias are global constants for now, not evolved per-neuron -- doing
+# the latter would mean extending the genome's fixed-size codon/regulatory
+# -pool system in multi_evodevo/ (part.py/subpart.py/initiate.py), a bigger
+# and riskier change to the core genetic encoding than this fix needs to
+# start with (per the project's own "default simpler" priority). See the
+# plan doc's "Phase 1 vs Phase 2" scoping note for the follow-up path to
+# making these evolvable per neuron.
+#
+# NEURON_TIME_CONSTANT (seconds): chosen relative to DT (1/60 s) the same
+# way TORQUE_SLEW_FRACTION_PER_STEP was -- ~6 physics steps (~100 ms) to
+# substantially update, comparable to the muscle-activation timescale
+# reasoning already used elsewhere in this file, and well inside the
+# Euler-stability region (dt/tau << 2) for DT = 1/60 s.
+NEURON_TIME_CONSTANT = 0.1
+NEURON_BIAS = 0.0
 
 # See create_robot's changeDynamics call and _biological_torque_cap below.
 # PyBullet's jointLowerLimit/jointUpperLimit (set via changeDynamics) only
@@ -183,6 +251,14 @@ REFERENCE_MUSCLE_FORCE = MUSCLE_STRENGTH_SCALE * BASE_TORQUE_CONSTANT / REFERENC
 # spawn overlap handling
 BODY_OVERLAP_TOLERANCE = 1e-4
 SIBLING_MIN_GAP_FRACTION = 0.03   # clearance epsilon, as a fraction of the smaller radius in a pair
+# Space between a jointed parent's surface (where the pivot sits) and its
+# child's surface, as a fraction of the smaller radius -- read as joint
+# space / ligament length. Needed because collision spheres are now full size
+# (COLLISION_RADIUS_SCALE = 1.0): with the old 3% gap, any swing about a pivot
+# on the parent's surface drives the child into the parent, so the geometric
+# range-of-motion clamp would allow ~0 deg. 0.12 keeps roughly the old range
+# (theta_max ~34 deg for equal sizes, ~26-30 deg for 4:1 / 2:1 size ratios).
+JOINT_GAP_FRACTION = 0.12
 SIBLING_OFFSET_STEP = 0.1        # how much the offset multiplier grows per retry
 MAX_SIBLING_OFFSET_MULT = 3.0    # cap; beyond this the joint/subtree is pruned instead
 
@@ -191,11 +267,37 @@ MAX_SIBLING_OFFSET_MULT = 3.0    # cap; beyond this the joint/subtree is pruned 
 JOINT_LIMIT_EPS = 1e-3          # rad; within this of lower/upper_limit counts as "at limit"
 CONTACT_PENETRATION_EPS = 1e-6  # m; contact distances more negative than -this count as penetrating
 
-# collision-shape shrink factor applied to every sphere's *collision* shape
-# (visual shapes stay full-size) -- kept as one named constant so the
-# geometric range-of-motion clamp below reasons about the same radii pybullet
-# actually collides, not the nominal blueprint size.
-COLLISION_RADIUS_SCALE = 0.95
+# ---- passive pre-episode settle (see PyBulletWorld.settle) ----
+# Implements the "start from a ~0-potential-energy position" fix discussed
+# in claude/joint-explosion-investigation.md: rather than scoring a genome's
+# evolved spawn pose directly (which can leave mass elevated -- see
+# frame_raiser in blueprint.py -- and hands evolution a free, zero-cost
+# gravity-driven displacement before the CTRNN ever acts), run a short,
+# physics phase first (passive except for the posture hold described at
+# SETTLE_HOLDS_POSTURE) and let the structure
+# actually fall/settle under the same gravity and contact physics used
+# everywhere else, before the scored episode -- and the CTRNN -- ever starts.
+SETTLE_MAX_STEPS = 400                  # hard cap; ~1.3-2x the ~100-300 steps a
+                                         # fall was observed to take empirically
+SETTLE_LINEAR_VELOCITY_THRESHOLD = 0.02   # m/s; base linear speed below this counts as "at rest"
+SETTLE_ANGULAR_VELOCITY_THRESHOLD = 0.02  # rad/s; base angular speed and every joint's own
+                                           # angular velocity below this counts as "at rest"
+SETTLE_STABLE_STEPS_REQUIRED = 30       # consecutive steps under threshold before
+                                         # declaring the structure settled
+# 2026-10-04 (claude/fixed-joints-and-posture.md): during settle(), motorized
+# joints are driven to the controller's opening command and held there, so the
+# one-time move from spawn angle 0 to that command (the "snap") happens BEFORE
+# the origin is re-anchored instead of being scored. Read as the animal taking
+# up its stance before a trial. False restores the fully passive settle.
+SETTLE_HOLDS_POSTURE = True
+
+# Collision-shape radius as a multiple of body size. Was 0.95 (a clearance
+# margin that let jointed spheres swing without touching); restored to 1.0 on
+# 2026-10-04 so contact -- and therefore touch sensing -- happens at a body's
+# real surface. Joint clearance now comes from JOINT_GAP_FRACTION instead.
+# Kept as a named constant because the geometric range-of-motion clamp below
+# must reason about the same radii pybullet actually collides.
+COLLISION_RADIUS_SCALE = 1.0  # collision spheres match true body size (was 0.95)
 
 # a joint whose geometrically-safe swing (see _max_safe_swing_angle) comes
 # out smaller than this (radians) is treated as unable to articulate at all
@@ -254,6 +356,17 @@ class JointPart: ###
         # see the "validate/repair the evolved range itself" comment there.
         # False for a normal, correctly-ordered evolved range.
         self.genome_limits_were_inverted = False
+
+        # Genome-rigid joint (2026-10-04, claude/fixed-joints-and-posture.md):
+        # development encodes a rigid joint as lower_limit == upper_limit
+        # (the 'free' gene itself is not exported). Such joints are built as
+        # p.JOINT_FIXED, pre-rotated to fixed_angle = the evolved lock angle
+        # clamped into the geometrically safe swing [-theta_max, theta_max].
+        # fixed_angle_fell_back is True if that pose overlapped another body
+        # and the joint was fixed at its spawn angle (0) instead.
+        self.is_rigid = False
+        self.fixed_angle = 0.0
+        self.fixed_angle_fell_back = False
 
         # Raw geometry breadcrumb from the range-of-motion clamp computation
         # (see _max_safe_swing_angle / the clamp block in
@@ -437,17 +550,29 @@ def _max_safe_swing_angle(parent_radius, child_pivot_offset, axis_dot_mount, saf
 
 # ---- A class that defines part contact ----
 # originally from - NoiseWorld.cpp
+def _unit(v):
+    v = np.asarray(v, dtype=float)
+    n = np.linalg.norm(v)
+    return (v / n).tolist() if n > 0 else [0.0, 0.0, 1.0]
+
+
 class ContactCallback:
     """Manages collision detection and touch tracking"""
     def __init__(self):
         self.body_touches = {}
         self.touches_point = {}
+        # Every contact point this step, per (body, link): list of
+        # (world_point_on_that_link, contact_distance). touches_point above
+        # keeps only the LAST point seen per link (later contacts overwrite
+        # earlier ones), so touch sensing reads this list instead.
+        self.contact_points = {}
 
     def check_collisions(self, physics_client):
         """Check all collisions and update body_touches"""
         contacts = (p.getContactPoints(physicsClientId = physics_client))
         
         # reset all contacts
+        self.contact_points = {}
         for body_id in self.body_touches:
             self.body_touches[body_id] = 0
             self.touches_point[body_id] = np.array([0.0, 0.0, 0.0])
@@ -462,6 +587,11 @@ class ContactCallback:
             link_index_b = contact[4]
             contact_point_a = np.array(contact[5]) 
             contact_point_b = np.array(contact[6])
+            contact_distance = float(contact[8])
+            self.contact_points.setdefault((body_id_a, link_index_a), []).append(
+                (contact_point_a, contact_distance))
+            self.contact_points.setdefault((body_id_b, link_index_b), []).append(
+                (contact_point_b, contact_distance))
             
             # map tracking directly to unique (body, link) configurations <--------------------- TODO:
             self.body_touches[(body_id_a, link_index_a)] = 1
@@ -542,10 +672,23 @@ class PyBulletWorld:
         
         # setting up ANN outputs
         self.sensor_touches = []
+        # raw contact-in-field state per sensor and the phasic-mode memory
+        # (see detect_sensor_touches / prime_sensors)
+        self.sensor_contact_state = []
+        self._sensor_prev_contact = None
+        self._sensor_pulse_left = []
         self.output_s2n = []
         self.output_n2n = []
         self.output_s2j = []
         self.output_n2j = []
+
+        # Persistent CTRNN neuron state (see NEURON_TIME_CONSTANT above and
+        # _update_ctrnn_neurons below). Lazily sized to the genome's actual
+        # neuron count on first use in step(). A fresh PyBulletWorld is
+        # created per genome evaluation, so starting this at [] here is
+        # already the correct per-episode reset -- no separate reset hook
+        # is needed.
+        self.neuron_state = []
 
         # These are updated every step after physics has run.  Keeping the
         # measured state separate from the requested target makes it possible
@@ -561,6 +704,19 @@ class PyBulletWorld:
         # -1 if link i's parent is the base. Filled in by create_robot();
         # used by _record_diagnostics() to identify parent/child self-contacts.
         self.link_parent_index = []
+
+        # Horizontal reference point that save_position() measures distance
+        # from. Defaults to the world origin (0, 0) -- unchanged, backward-
+        # compatible behavior for any caller that never calls settle().
+        # settle() re-anchors this to wherever the robot actually comes to
+        # rest, so the scored episode's fitness reflects displacement from
+        # its *settled* starting point, not from world (0, 0) -- otherwise
+        # any horizontal drift during settling (a lopsided structure tipping
+        # as it falls) would still be banked for free. See
+        # claude/joint-explosion-investigation.md, "0-potential-energy
+        # start" discussion.
+        self.origin_x = 0.0
+        self.origin_y = 0.0
 
         # ---- diagnostics (optional CSV log; see _record_diagnostics) ----
         self.diagnostics_path = diagnostics_path
@@ -578,6 +734,10 @@ class PyBulletWorld:
                 "parent_contact_penetration_m", "max_self_contact_penetration_m",
                 "ground_contact_penetration_m", "max_ground_contact_penetration_m",
                 "base_z", "base_linear_speed", "base_angular_speed",
+                "neuron_state_rms", "neuron_state_max_abs",
+                "phase",
+                "sensors_in_contact", "sensor_outputs_on",
+                "joint_type", "fixed_angle_rad",
             ])
 
         # creating a ground plane (defined in the following function)
@@ -702,7 +862,8 @@ class PyBulletWorld:
 
                 # determiniing needed offset for overlapping joints based on parent/child radii
                 gap = SIBLING_MIN_GAP_FRACTION * min(parent_radius, child_radius)
-                base_distance = parent_radius + child_radius + gap
+                joint_gap = JOINT_GAP_FRACTION * min(parent_radius, child_radius)
+                base_distance = parent_radius + child_radius + joint_gap
  
                 offset_mult = 1.0
                 accepted_center = None
@@ -812,6 +973,7 @@ class PyBulletWorld:
                 # rather than discarding either, so the genome's own
                 # (otherwise valid) range keeps mutating and recombining
                 # normally instead of this joint being silently bricked.
+                joint.is_rigid = float(joint.lower_limit) == float(joint.upper_limit)
                 joint.genome_limits_were_inverted = joint.lower_limit > joint.upper_limit
                 if joint.genome_limits_were_inverted:
                     joint.lower_limit, joint.upper_limit = joint.upper_limit, joint.lower_limit
@@ -850,6 +1012,12 @@ class PyBulletWorld:
                             f"its evolved range [{original_lower:.3f}, "
                             f"{original_upper:.3f}]."
                         )
+
+                if joint.is_rigid:
+                    # zero-width range: the clamp above maps the lock angle L
+                    # to clamp(L, -theta_max, theta_max), the same angle the
+                    # old motor "snap" drove toward
+                    joint.fixed_angle = float(joint.lower_limit)
 
                 visited[child_id] = accepted_center
                 placed_siblings.append((accepted_center, child_radius))
@@ -975,7 +1143,7 @@ class PyBulletWorld:
         # create a collision shape and visual shape for the base body
         base_col_id = p.createCollisionShape(
             p.GEOM_SPHERE, 
-            radius = base_size * COLLISION_RADIUS_SCALE, # adding these now to prevent weird parent-body collisions
+            radius = base_size * COLLISION_RADIUS_SCALE,
             physicsClientId = self.client
         )
         base_vis_id = p.createVisualShape(
@@ -1094,8 +1262,9 @@ class PyBulletWorld:
                 else:
                     link_parent_indices.append(parent_link_idx + 1)
 
-                # setting up everything as a Revolute joint
-                link_joint_types.append(p.JOINT_REVOLUTE)
+                # free joints are revolute; genome-rigid joints are fixed (their
+                # lock angle is baked into link_orientations below)
+                link_joint_types.append(p.JOINT_FIXED if getattr(joint, 'is_rigid', False) else p.JOINT_REVOLUTE)
                 # Axis specified in blueprint is in world coords; since we initialize with identity orientations, use it directly
                 joint_axis = [joint.ax, joint.ay, joint.az]
                 if np.linalg.norm(joint_axis) == 0:
@@ -1106,6 +1275,41 @@ class PyBulletWorld:
 
 
         # create the entire robot multibody
+        # Genome-rigid joints: pre-rotate each fixed link (and therefore its
+        # whole subtree) to its clamped lock angle, keeping a pose only if it
+        # doesn't overlap any other body; then re-apply the ground clearance
+        # shift to the posed structure.
+        base_center = np.array([base_blueprint.x, base_blueprint.y, base_blueprint.z])
+        link_body_sizes = [self.bodies_by_id[j.other_body].size for j in self.joint_parts]
+        fixed_angles = [0.0] * len(self.joint_parts)
+        for link_i, joint in enumerate(self.joint_parts):
+            if not getattr(joint, 'is_rigid', False) or abs(joint.fixed_angle) < 1e-12:
+                continue
+            fixed_angles[link_i] = joint.fixed_angle
+            centers = self._posed_link_centers(base_center, link_positions, link_inertial_positions,
+                                               link_parent_indices, link_joint_axes, fixed_angles)
+            if self._posed_overlap(base_center, base_size, centers, link_body_sizes):
+                fixed_angles[link_i] = 0.0
+                joint.fixed_angle_fell_back = True
+                print(
+                    f"WARNING: rigid joint {joint.id} -> body {joint.other_body}: holding its "
+                    f"lock angle {joint.fixed_angle:.3f} rad would overlap another body; "
+                    f"fixed at its spawn angle (0) instead."
+                )
+                joint.fixed_angle = 0.0
+        for link_i, joint in enumerate(self.joint_parts):
+            if getattr(joint, 'is_rigid', False):
+                link_orientations[link_i] = list(
+                    p.getQuaternionFromAxisAngle(_unit(link_joint_axes[link_i]), fixed_angles[link_i])
+                )
+        centers = self._posed_link_centers(base_center, link_positions, link_inertial_positions,
+                                           link_parent_indices, link_joint_axes, fixed_angles)
+        posed_min_z = min([base_center[2] - base_size] +
+                          [c[2] - r for c, r in zip(centers, link_body_sizes)])
+        base_pos = [base_blueprint.x, base_blueprint.y, base_blueprint.z]
+        if posed_min_z < 0.01:
+            base_pos[2] += -posed_min_z + 0.01
+
         self.robot_id = p.createMultiBody(
             # base properties
             baseMass = base_mass,
@@ -1200,6 +1404,8 @@ class PyBulletWorld:
         # keeps peak joint speed in a biologically plausible range regardless
         # of how any individual torque_cap/inertia pairing works out.
         for joint in self.joint_parts:
+            if getattr(joint, 'is_rigid', False):
+                continue  # JOINT_FIXED: no DOF, nothing to limit
             pybullet_idx = self.joint_indices_map[joint.id]
             child_size = self.bodies_by_id[joint.other_body].size
             limit_force = JOINT_LIMIT_FORCE_STIFFNESS * _biological_torque_cap(child_size)
@@ -1235,6 +1441,8 @@ class PyBulletWorld:
         # disabling default motors to allow full motor control YIPEE (this was to resolve an error where joints 
         # could not be actuated and would just swing freely)
         for i in range(p.getNumJoints(self.robot_id, physicsClientId=self.client)):
+            if getattr(self.joint_parts[i], 'is_rigid', False):
+                continue
             p.setJointMotorControl2(
                 self.robot_id, 
                 i,
@@ -1303,6 +1511,37 @@ class PyBulletWorld:
         return self.robot_id
     
     
+    @staticmethod
+    def _posed_link_centers(base_center, link_positions, link_inertial_positions,
+                            link_parent_indices, link_joint_axes, joint_angles):
+        """World sphere centres of every link with joint i rotated by
+        joint_angles[i] about its axis (forward kinematics over the same
+        link-frame data passed to createMultiBody). Revolute joints are at 0."""
+        frames = []   # (origin, rotation) of each link frame
+        centers = []
+        for i in range(len(link_positions)):
+            parent = link_parent_indices[i] - 1          # -1 = base
+            if parent < 0:
+                p_origin, p_rot = np.asarray(base_center, dtype=float), np.eye(3)
+            else:
+                p_origin, p_rot = frames[parent]
+            origin = p_origin + p_rot @ np.asarray(link_positions[i], dtype=float)
+            q = p.getQuaternionFromAxisAngle(_unit(link_joint_axes[i]), joint_angles[i])
+            rot = p_rot @ np.array(p.getMatrixFromQuaternion(q)).reshape(3, 3)
+            frames.append((origin, rot))
+            centers.append(origin + rot @ np.asarray(link_inertial_positions[i], dtype=float))
+        return centers
+
+    @staticmethod
+    def _posed_overlap(base_center, base_size, link_centers, link_sizes):
+        """True if any two spheres of the posed robot interpenetrate."""
+        spheres = [(np.asarray(base_center, dtype=float), base_size)] + list(zip(link_centers, link_sizes))
+        for a in range(len(spheres)):
+            for b in range(a + 1, len(spheres)):
+                if PyBulletWorld._spheres_overlap(spheres[a][0], spheres[a][1], spheres[b][0], spheres[b][1]):
+                    return True
+        return False
+
     def add_sensor(self, sensor_part): #<----------------------------------------------------------DO I NEED
         """
         Add a touch sensor to a body
@@ -1503,6 +1742,70 @@ class PyBulletWorld:
         return float(output[index]) if 0 <= index < len(output) else 0.0
 
 
+    def _update_ctrnn_neurons(self, sensor_drive):
+        """
+        CTRNN-style leaky-integrator update for the neuron population.
+
+        Replaces the old one-shot feedforward n2n layer
+        (calculate_layer(weights_n2n, output_s2n)) with a persistent
+        recurrent integration:
+
+            tau * dy_i/dt = -y_i + sum_j(W_ij * sigma(y_j + bias)) + input_i
+
+        Euler-stepped at self.dt. `sensor_drive` is output_s2n (the
+        existing sensor->neuron weighted sum, unchanged) -- the external
+        input current into each neuron. `weights_n2n` is used exactly as
+        evolved; see NEURON_TIME_CONSTANT's comment above for why no genome
+        change was required for this to support real recurrent dynamics.
+
+        Returns the neuron population's output activation (sigma(y+bias)),
+        i.e. what previously came out of the feedforward n2n layer and what
+        the n2j pathway downstream in step() consumes -- that call site is
+        unchanged.
+        """
+        num_neurons = len(sensor_drive)
+        if num_neurons == 0:
+            self.neuron_state = []
+            return []
+
+        if len(self.neuron_state) != num_neurons:
+            # Seed with a tiny, symmetry-breaking nonzero state rather than
+            # exact zero. Exact 0.0 is an exact fixed point of this system
+            # (tanh(0)=0, so a zero state times any weight matrix, plus zero
+            # sensor input, stays exactly zero forever) -- confirmed directly
+            # against a real evolved genome whose one touch sensor never
+            # fires during its run: its neuron population sat at a perfect
+            # 0.0 for all 1000 steps even with a legitimate oscillator-
+            # capable weights_n2n, because nothing ever nudged it off that
+            # unstable equilibrium. Real neurons don't sit at an exact,
+            # noiseless resting potential -- baseline/spontaneous membrane
+            # fluctuations are a normal, well-documented feature, and here
+            # they're what lets an evolved CPG-like topology self-start
+            # without depending on sensory input ever firing first. +/-1e-3,
+            # alternating sign, is enough to break exact symmetry without
+            # meaningfully changing any genome's actual evolved dynamics.
+            self.neuron_state = [
+                (1e-3 if i % 2 == 0 else -1e-3) for i in range(num_neurons)
+            ]
+
+        # Recurrent drive uses last step's activation (sigma of the OLD
+        # state), consistent with proper Euler integration order -- the
+        # new state hasn't been computed yet.
+        activations = [self.tanh(y + NEURON_BIAS) for y in self.neuron_state]
+        recurrent_drive = self.calculate_layer(self.weights_n2n, activations)
+
+        new_state = [0.0] * num_neurons
+        for i in range(num_neurons):
+            total_input = sensor_drive[i] if i < len(sensor_drive) else 0.0
+            if i < len(recurrent_drive):
+                total_input += recurrent_drive[i]
+            y = self.neuron_state[i]
+            new_state[i] = y + (self.dt / NEURON_TIME_CONSTANT) * (-y + total_input)
+
+        self.neuron_state = new_state
+        return [self.tanh(y + NEURON_BIAS) for y in new_state]
+
+
     def calculate_layer(self, weights, data_in): ###
         """
         Neural network layer calculation 
@@ -1541,47 +1844,297 @@ class PyBulletWorld:
     
 
 
+    def _body_center_frame(self, body_id):
+        """World (position, orientation) of a body part's sphere CENTRE.
+
+        For the base this is the base frame. For a link it is the link's
+        centre-of-mass frame (getLinkState[0:2]) -- the sphere centre, since
+        every link's inertial frame sits at its sphere centre with identity
+        orientation. NOT getLinkState[4:6] (the URDF link/joint frame), which
+        sits on the pivot, about one radius away from the centre; reading
+        contacts in that frame displaced every child-body sensor by ~1 radius.
+        """
+        link_idx = self.bodies[body_id]
+        if link_idx == -1:
+            return p.getBasePositionAndOrientation(self.robot_id, physicsClientId=self.client)
+        state = p.getLinkState(self.robot_id, link_idx, computeForwardKinematics=1,
+                               physicsClientId=self.client)
+        return state[0], state[1]
+
+    def _sensor_contact_states(self):
+        """Per sensor: 1 if ANY contact point on its body (ground or the
+        robot's own parts, within SENSOR_CONTACT_MARGIN) lies inside its
+        angular receptive field, else 0. Uses every contact point on the
+        body this step, not just the last one reported."""
+        states = [0] * len(self.sensors)
+        frames = {}
+        for sensor_idx, sensor in enumerate(self.sensors):
+            if sensor.body_id not in self.bodies:
+                continue
+            link_idx = self.bodies[sensor.body_id]
+            points = self.contact_callback.contact_points.get((self.robot_id, link_idx), [])
+            points = [pt for pt, dist in points if dist <= SENSOR_CONTACT_MARGIN]
+            if not points:
+                continue
+            direction = np.array([sensor.x, sensor.y, sensor.z], dtype=float)
+            norm = np.linalg.norm(direction)
+            if norm < 1e-9:
+                continue
+            direction /= norm
+            if sensor.body_id not in frames:
+                pos, orn = self._body_center_frame(sensor.body_id)
+                rot = np.array(p.getMatrixFromQuaternion(orn)).reshape(3, 3)
+                frames[sensor.body_id] = (np.array(pos), rot)
+            centre, rot = frames[sensor.body_id]
+            for pt in points:
+                local = rot.T @ (np.asarray(pt) - centre)   # world -> body frame
+                local_norm = np.linalg.norm(local)
+                if local_norm < 1e-12:
+                    continue
+                if float(np.dot(local / local_norm, direction)) >= SENSOR_RECEPTIVE_COS:
+                    states[sensor_idx] = 1
+                    break
+        return states
+
+    def prime_sensors(self):
+        """Record the current contact state as the 'previous' state without
+        emitting any output. settle() calls this once the body has come to
+        rest, so resting contacts aren't reported as a fresh touch onset on
+        the first scored step."""
+        self.sensor_contact_state = self._sensor_contact_states()
+        self._sensor_prev_contact = list(self.sensor_contact_state)
+        self._sensor_pulse_left = [0] * len(self.sensors)
+
     def detect_sensor_touches(self):
         """
-        Detect which sensors are in contact
+        Update self.sensor_touches (the 0/1 inputs to the ANN/CTRNN).
+
+        Contact-in-field is computed by _sensor_contact_states(). In
+        SENSOR_MODE "tonic" that state is the output directly. In "phasic"
+        (default) the output is a SENSOR_PULSE_STEPS-long 1-pulse whenever a
+        sensor's contact state changes (touch onset or release).
         """
-        self.sensor_touches = [0] * len(self.sensors)
-        
-        # for all sensors...
-        for sensor_idx, sensor in enumerate(self.sensors):
-            sensor_body_id = self.bodies[sensor.body_id]
+        current = self._sensor_contact_states()
+        self.sensor_contact_state = current
+        if SENSOR_MODE == "tonic":
+            self.sensor_touches = list(current)
+            return
 
-            # body/sensor key
-            tracking_key = (self.robot_id, sensor_body_id)
+        prev = getattr(self, '_sensor_prev_contact', None)
+        if prev is None or len(prev) != len(current):
+            # never primed (e.g. run without settle()): treat the robot as
+            # having started out of contact, so first ground contact is an onset
+            prev = [0] * len(current)
+            self._sensor_pulse_left = [0] * len(current)
+        pulses = self._sensor_pulse_left
+        for i, (now, before) in enumerate(zip(current, prev)):
+            if now != before:
+                pulses[i] = SENSOR_PULSE_STEPS
+        self.sensor_touches = [1 if left > 0 else 0 for left in pulses]
+        self._sensor_pulse_left = [max(0, left - 1) for left in pulses]
+        self._sensor_prev_contact = list(current)
 
-            # check if body is touching
-            if (tracking_key in self.contact_callback.body_touches) and (self.contact_callback.body_touches[tracking_key] == 1):
-                
-                # if it is and the part is a sensor, use it for the following functions
-                body_part = next((part for part in self.body_parts if part.id == sensor.body_id), None)
-                
-                if body_part:
-                    # global contact points
-                    contact_point_world = self.contact_callback.touches_point[tracking_key]
-    
-                    # Get contact point (local coordinates)
-                    contact_point = self.PointWorldToLocal(body_part.id, contact_point_world)
-                    
-                    body_size = body_part.size
-                    sensor_x = sensor.x * body_size
-                    sensor_y = sensor.y * body_size
-                    sensor_z = sensor.z * body_size
-                    
-                    # Axis-aligned box check (matching C++)
-                    if (((contact_point[0] <= (sensor_x + SENSOR_RADIUS)) and
-                         (contact_point[1] <= (sensor_y + SENSOR_RADIUS)) and
-                         (contact_point[2] <= (sensor_z + SENSOR_RADIUS))) and
-                        ((contact_point[0] >= (sensor_x - SENSOR_RADIUS)) and
-                         (contact_point[1] >= (sensor_y - SENSOR_RADIUS)) and
-                         (contact_point[2] >= (sensor_z - SENSOR_RADIUS)))):
-                        self.sensor_touches[sensor_idx] = 1
-    
 
+    def settle(self, max_steps=SETTLE_MAX_STEPS,
+               linear_velocity_threshold=SETTLE_LINEAR_VELOCITY_THRESHOLD,
+               angular_velocity_threshold=SETTLE_ANGULAR_VELOCITY_THRESHOLD,
+               stable_steps_required=SETTLE_STABLE_STEPS_REQUIRED):
+        """
+        Passive pre-episode settle ("0-potential-energy start"; see
+        claude/joint-explosion-investigation.md). Call once, after
+        create_robot() and before the scored step() loop begins.
+
+        Runs up to max_steps of physics (gravity + contacts + joint limits).
+        With SETTLE_HOLDS_POSTURE (default, 2026-10-04) every motorized free
+        joint is also driven to, and held at, the controller's opening
+        command -- the target scored step 0 would issue -- computed without
+        advancing the CTRNN. The one-time move from spawn angle 0 to that
+        target (the "snap") therefore happens here and is not scored: the
+        animal takes up its stance before the trial. Unmotorized joints
+        swing passively; genome-rigid joints are JOINT_FIXED. With
+        SETTLE_HOLDS_POSTURE = False this is the original fully passive
+        settle (no motor ever enabled). This is deliberately the same
+        physics engine and the same gravity/contact/joint-limit settings
+        used for the scored episode -- settling is not a kinematic estimate,
+        it's the structure actually falling and coming to rest.
+
+        Stops early once the base's linear and angular speed, AND every
+        joint's own angular velocity, have all stayed under their
+        thresholds for `stable_steps_required` consecutive steps, or after
+        `max_steps` if that never happens.  Either way, base and joint
+        velocities are then explicitly zeroed (p.resetBaseVelocity /
+        p.resetJointState) so the scored episode always starts from exact
+        rest -- including when max_steps was hit before true mechanical
+        equilibrium, so no residual settle-phase momentum can be banked
+        into the scored distance.
+
+        Re-anchors self.origin_x/self.origin_y to the base's horizontal
+        position once settling ends, so save_position() measures the scored
+        episode's displacement from where the robot actually came to rest,
+        not from world (0, 0) -- otherwise any horizontal drift during the
+        fall (a lopsided structure tipping as it settles) would still be
+        banked into the fitness score for free, defeating the point of
+        settling before scoring begins.
+
+        Returns (settled: bool, steps_taken: int).
+        """
+        if self.robot_id is None:
+            self.origin_x, self.origin_y = 0.0, 0.0
+            return True, 0
+
+        velocity_threshold = max(linear_velocity_threshold, angular_velocity_threshold)
+        stable_count = 0
+        settled = False
+        settle_step = 0
+
+        for settle_step in range(1, max_steps + 1):
+            if SETTLE_HOLDS_POSTURE:
+                # Posture hold: drive motorized joints to the controller's
+                # opening command (what scored step 0 will command for the
+                # same input) so the one-time move from spawn angle 0 to that
+                # command happens here, before the origin is re-anchored.
+                # Phasic sensors would report nothing new at scored step 0
+                # (prime_sensors), so they read as zeros here; tonic sensors
+                # report their current contacts. The CTRNN is not advanced.
+                if SENSOR_MODE == "tonic" and self.contact_callback.contact_points:
+                    posture_input = self._sensor_contact_states()
+                else:
+                    posture_input = [0] * len(self.sensors)
+                self._run_controller(posture_input, advance=False)
+            p.stepSimulation(physicsClientId=self.client)
+
+            # Self/ground contact bookkeeping only (no detect_sensor_touches
+            # and no CTRNN update; see the posture hold above for the only
+            # control that runs during settling).
+            self.contact_callback.check_collisions(self.client)
+            self._update_last_joint_states()
+
+            base_linear_velocity, base_angular_velocity = p.getBaseVelocity(
+                self.robot_id, physicsClientId=self.client
+            )
+            max_speed = max(
+                float(np.linalg.norm(base_linear_velocity)),
+                float(np.linalg.norm(base_angular_velocity)),
+            )
+            for joint in self.joint_parts:
+                pybullet_idx = self.joint_indices_map[joint.id]
+                state = self.last_joint_states.get(joint.id, {})
+                joint_velocity = state.get("velocity")
+                if joint_velocity is not None:
+                    max_speed = max(max_speed, abs(joint_velocity))
+
+            if self._diag_writer is not None:
+                self._record_diagnostics(step_label=-settle_step, phase="settle")
+
+            if max_speed < velocity_threshold:
+                stable_count += 1
+                if stable_count >= stable_steps_required:
+                    settled = True
+                    break
+            else:
+                stable_count = 0
+
+        # Force exact rest before the scored episode begins, whether
+        # settling converged naturally or was cut off by max_steps (see
+        # docstring above).
+        p.resetBaseVelocity(
+            self.robot_id,
+            linearVelocity=[0.0, 0.0, 0.0],
+            angularVelocity=[0.0, 0.0, 0.0],
+            physicsClientId=self.client,
+        )
+        for joint in self.joint_parts:
+            if getattr(joint, 'is_rigid', False):
+                continue  # JOINT_FIXED has no joint state to reset
+            pybullet_idx = self.joint_indices_map[joint.id]
+            position, _, _, _ = p.getJointState(
+                self.robot_id, pybullet_idx, physicsClientId=self.client
+            )
+            p.resetJointState(
+                self.robot_id, pybullet_idx,
+                targetValue=position, targetVelocity=0.0,
+                physicsClientId=self.client,
+            )
+
+        base_position, _ = p.getBasePositionAndOrientation(
+            self.robot_id, physicsClientId=self.client
+        )
+        self.origin_x = float(base_position[0])
+        self.origin_y = float(base_position[1])
+
+        # resting contacts at the end of settling are the baseline, not a
+        # new touch (phasic sensors would otherwise all pulse on step 0)
+        self.prime_sensors()
+
+        print(
+            f"SETTLE: {'converged' if settled else 'timed out'} after "
+            f"{settle_step} step(s); origin re-anchored to "
+            f"({self.origin_x:.4f}, {self.origin_y:.4f})"
+        )
+        return settled, settle_step
+
+
+    def _run_controller(self, sensor_vector, advance=True):
+        """Compute the network outputs for `sensor_vector` and drive every
+        motorized, non-rigid joint toward its (range-clamped) target.
+
+        advance=True is the normal per-step path (step()): the CTRNN state
+        is updated and the outputs are kept on self.output_*.
+        advance=False (settle()'s posture hold) computes exactly what the
+        next advance=True call would command for the same sensor input, but
+        leaves the CTRNN state and self.output_* untouched, so the scored
+        episode's first command equals the posture settle() held.
+        """
+        saved_state = list(self.neuron_state)
+        output_s2n = self.calculate_layer(self.weights_s2n, sensor_vector)
+        # CTRNN update (see NEURON_TIME_CONSTANT above): persistent,
+        # recurrent, replaces the old one-shot calculate_layer(weights_n2n,
+        # output_s2n).
+        output_n2n = self._update_ctrnn_neurons(output_s2n)
+        output_s2j = self.calculate_layer(self.weights_s2j, sensor_vector)
+        output_n2j = self.calculate_layer(self.weights_n2j, output_n2n)
+        if advance:
+            self.output_s2n, self.output_n2n = output_s2n, output_n2n
+            self.output_s2j, self.output_n2j = output_s2j, output_n2j
+            expected_outputs = len(self.joint_parts)
+            if self.weights_s2j and len(output_s2j) < expected_outputs:
+                print(
+                    "WARNING: s2j output length does not match the number of joints: "
+                    f"got {len(output_s2j)}, expected at least {expected_outputs}"
+                )
+            if self.weights_n2j and len(output_n2j) < expected_outputs:
+                print(
+                    "WARNING: n2j output length does not match the number of joints: "
+                    f"got {len(output_n2j)}, expected at least {expected_outputs}"
+                )
+        else:
+            self.neuron_state = saved_state
+
+        for joint in self.joint_parts:
+            if joint.id not in self.joint_indices_map or not getattr(joint, 'motor', False):
+                continue
+            if getattr(joint, 'is_rigid', False):
+                continue  # JOINT_FIXED: the motor gene has nothing to drive
+            pybullet_joint_idx = self.joint_indices_map[joint.id]
+            nn_index = getattr(joint, 'blueprint_idx', None)
+            if nn_index is None:
+                raise RuntimeError(f"Joint {joint.id} has no ANN blueprint index")
+            # The legacy controller sums the pathways. A missing pathway
+            # contributes zero; it must not erase the other pathway's signal.
+            motor_command = (
+                self._output_at(output_s2j, nn_index)
+                + self._output_at(output_n2j, nn_index)
+            )
+            motor_command = self.tanh(motor_command) * UNITS_TO_RADS
+            try:
+                low = float(joint.lower_limit)
+                high = float(joint.upper_limit)
+                motor_command = max(min(motor_command, high), low)
+            except Exception:
+                pass
+            torque_cap = self.torque_cap_for_joint(joint)
+            self.last_motor_commands[pybullet_joint_idx] = motor_command
+            self.actuate_joint(pybullet_joint_idx, motor_command, self.dt, torque_cap)
 
 
     def step(self, headless=True):
@@ -1612,76 +2165,39 @@ class PyBulletWorld:
         # Detect sensor touches
         self.detect_sensor_touches()
         
-        # Calculate ANN layers.
-        self.output_s2n = self.calculate_layer(self.weights_s2n, self.sensor_touches)
-        self.output_n2n = self.calculate_layer(self.weights_n2n, self.output_s2n)
-        self.output_s2j = self.calculate_layer(self.weights_s2j, self.sensor_touches)
-        self.output_n2j = self.calculate_layer(self.weights_n2j, self.output_n2n)
+        # Controller: ANN/CTRNN layers -> joint targets -> actuation
+        self._run_controller(self.sensor_touches, advance=True)
 
-        expected_outputs = len(self.joint_parts)
-        if self.weights_s2j and len(self.output_s2j) < expected_outputs:
-            print(
-                "WARNING: s2j output length does not match the number of joints: "
-                f"got {len(self.output_s2j)}, expected at least {len(self.joint_parts)}"
-            )
-        if self.weights_n2j and len(self.output_n2j) < expected_outputs:
-            print(
-                "WARNING: n2j output length does not match the number of joints: "
-                f"got {len(self.output_n2j)}, expected at least {len(self.joint_parts)}"
-            )
-
-        # Actuate joints 
-        for joint_idx, joint in enumerate(self.joint_parts):
-            if (joint.id in self.joint_indices_map) and getattr(joint, 'motor', False):
-                # 1. Fetch the correct PyBullet link/joint index
-                pybullet_joint_idx = self.joint_indices_map[joint.id]
-
-                # 2. Find neural net index from blueprint ordering
-                nn_index = getattr(joint, 'blueprint_idx', None)
-                if nn_index is None:
-                    raise RuntimeError(f"Joint {joint.id} has no ANN blueprint index")
-
-                # The legacy controller sums the pathways.  A pathway that
-                # does not exist (for example, no neurons) contributes zero;
-                # it must not erase a valid signal from the other pathway.
-                motor_command = (
-                    self._output_at(self.output_s2j, nn_index)
-                    + self._output_at(self.output_n2j, nn_index)
-                )
-                motor_command = self.tanh(motor_command) * UNITS_TO_RADS
-
-                # 3. Clamp to joint blueprint limits if present
-                try:
-                    low = float(joint.lower_limit)
-                    high = float(joint.upper_limit)
-                    motor_command = max(min(motor_command, high), low)
-                except Exception:
-                    pass
-
-                # Apply to the corresponding PyBullet joint.
-                torque_cap = self.torque_cap_for_joint(joint)
-                self.last_motor_commands[pybullet_joint_idx] = motor_command
-                self.actuate_joint(pybullet_joint_idx, motor_command, self.dt, torque_cap)
-                '''
-                # find the neural net index
-                nn_index = joint.blueprint_idx
-
-                if nn_index < len(self.output_s2j) and nn_index < len(self.output_n2j):
-                    # Combine outputs
-                    motor_command = self.output_s2j[nn_index] + self.output_n2j[nn_index]
-                    # Apply tanh activation
-                    motor_command = self.tanh(motor_command)
-                    # Convert to radians
-                    motor_command = motor_command * UNITS_TO_RADS
-                else:
-                    motor_command = 0.0
-                
-                # map joint actuation to the link index
-                pybullet_joint_index = self.joint_indices_map[joint.id]
-                self.actuate_joint(self.robot_id, pybullet_joint_index, motor_command, self.dt)
-                '''
         # Record states after physics, so callers can verify that targets are
         # producing changing joint angles over successive calls to step().
+        self._update_last_joint_states()
+
+        # Optional structured diagnostics (see _record_diagnostics): written
+        # to diagnostics_path if the world was constructed with one, to help
+        # pin down whether a given step's instability is coming from a
+        # saturated motor, a joint-limit hit, or a parent/child self-contact.
+        if self._diag_writer is not None:
+            self._record_diagnostics()
+
+        self.time_step += 1
+
+
+    def _update_last_joint_states(self):
+        """
+        Read every joint's current position/velocity/applied-torque back
+        from PyBullet into self.last_joint_states, keyed by blueprint joint
+        id. Previously inlined at the end of step(); factored out so
+        settle() (see below) can populate the same structure -- and
+        therefore feed the same _record_diagnostics() -- without running
+        step()'s ANN/CTRNN/actuation block at all.
+
+        During settle(), last_motor_targets/last_torque_caps are never
+        populated (actuate_joint is never called), so "target"/"torque_cap"
+        correctly come back as None for every joint -- the same blank
+        reading _record_diagnostics already gives a motor=False joint
+        during the scored phase, which is the right semantics: no motor
+        command was given.
+        """
         self.last_joint_states = {}
         for joint in self.joint_parts:
             pybullet_joint_idx = self.joint_indices_map[joint.id]
@@ -1709,17 +2225,8 @@ class PyBulletWorld:
                 "motor_command": motor_command,
             }
 
-        # Optional structured diagnostics (see _record_diagnostics): written
-        # to diagnostics_path if the world was constructed with one, to help
-        # pin down whether a given step's instability is coming from a
-        # saturated motor, a joint-limit hit, or a parent/child self-contact.
-        if self._diag_writer is not None:
-            self._record_diagnostics()
 
-        self.time_step += 1
-
-
-    def _record_diagnostics(self):
+    def _record_diagnostics(self, step_label=None, phase="scored"):
         """
         Write one CSV row per joint for the step that just ran, to
         self.diagnostics_path. Meant to answer, for a known "explosive"
@@ -1769,6 +2276,13 @@ class PyBulletWorld:
 
         Does nothing (and step() does not call this) unless the world was
         constructed with diagnostics_path set.
+
+        step_label: overrides the "step" column (defaults to self.time_step,
+            the existing scored-episode counter). settle() passes its own
+            negative, settle-local counter here so settle-phase rows never
+            collide with scored-phase step numbers.
+        phase: written as the final "phase" column -- "scored" (default,
+            what step() has always logged) or "settle" (see settle()).
         """
         # Per-link (parent-adjacent) and global self-contact penetration
         # depths for this step. contact[8] is contactDistance; negative
@@ -1842,6 +2356,18 @@ class PyBulletWorld:
         base_linear_speed = float(np.linalg.norm(base_linear_velocity))
         base_angular_speed = float(np.linalg.norm(base_angular_velocity))
 
+        # CTRNN neuron-state summary (see NEURON_TIME_CONSTANT above) --
+        # one scalar pair per step, repeated on every joint row that step,
+        # same convention as base_z/base_linear_speed above. Lets a run be
+        # scanned directly for "still integrating/oscillating" (nonzero,
+        # varying rms) vs. "frozen" (flat) neuron activity.
+        if self.neuron_state:
+            neuron_state_rms = float(np.sqrt(np.mean(np.square(self.neuron_state))))
+            neuron_state_max_abs = float(np.max(np.abs(self.neuron_state)))
+        else:
+            neuron_state_rms = 0.0
+            neuron_state_max_abs = 0.0
+
         for joint in self.joint_parts:
             pybullet_joint_idx = self.joint_indices_map[joint.id]
             state = self.last_joint_states.get(joint.id, {})
@@ -1882,7 +2408,8 @@ class PyBulletWorld:
             )
 
             self._diag_writer.writerow([
-                self.time_step, joint.id, pybullet_joint_idx,
+                step_label if step_label is not None else self.time_step,
+                joint.id, pybullet_joint_idx,
                 position, velocity, applied_torque,
                 target_angle, torque_cap, torque_saturated,
                 lower_limit, upper_limit, at_lower_limit, at_upper_limit,
@@ -1892,6 +2419,11 @@ class PyBulletWorld:
                 ground_contact_penetration.get(pybullet_joint_idx, 0.0),
                 max_ground_contact_penetration,
                 base_z, base_linear_speed, base_angular_speed,
+                neuron_state_rms, neuron_state_max_abs,
+                phase,
+                int(sum(self.sensor_contact_state)), int(sum(self.sensor_touches)),
+                "fixed" if getattr(joint, 'is_rigid', False) else "revolute",
+                getattr(joint, 'fixed_angle', 0.0) if getattr(joint, 'is_rigid', False) else "",
             ])
 
         self._diag_file.flush()
@@ -1927,8 +2459,17 @@ class PyBulletWorld:
 
     def save_position(self, output_file, completed): ###
         """
-        Save final position of first body 
+        Save final position of first body
         Only calculates distance if completed flag is True
+
+        Distance is measured from (self.origin_x, self.origin_y), not from
+        world (0, 0). settle() re-anchors that reference point to wherever
+        the robot actually came to rest after its passive pre-episode
+        settle, so this is the scored episode's displacement from its real
+        starting point. If settle() was never called, origin_x/origin_y
+        stay at their __init__ default of (0.0, 0.0), so this is identical
+        to the old world-origin behavior -- no change for any caller that
+        doesn't use settle().
         """
         distance = 0.0
         if self.robot_id is not None and completed:
@@ -1937,9 +2478,12 @@ class PyBulletWorld:
                 self.robot_id,
                 physicsClientId=self.client
             )
-            
-            # Calculate distance from origin (A^2 + B^2 = C^2)
-            distance = math.sqrt(pos[0]**2 + pos[1]**2)
+
+            # Calculate distance from the (possibly settle-re-anchored)
+            # origin (A^2 + B^2 = C^2)
+            distance = math.sqrt(
+                (pos[0] - self.origin_x) ** 2 + (pos[1] - self.origin_y) ** 2
+            )
         
         output_path = Path(output_file)
 
