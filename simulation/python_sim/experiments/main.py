@@ -147,7 +147,8 @@ def build_blueprint_filenames(io_file, sim_number):
 
 
 def run_simulation(io_file, sim_number, gravity, headless=False, max_steps=1000,
-                    diagnostics_path=None, settle=True, settle_max_steps=None):
+                    diagnostics_path=None, settle=True, settle_max_steps=None,
+                    seed=None):
     """Run the PyBullet physics simulation
 
     settle: if True (default), run a passive pre-episode settle (see
@@ -157,6 +158,8 @@ def run_simulation(io_file, sim_number, gravity, headless=False, max_steps=1000,
         reproduce the pre-settle behavior exactly, for A/B comparison.
     settle_max_steps: step budget passed to PyBulletWorld.settle(); None
         uses that method's own default (SETTLE_MAX_STEPS).
+    seed: per-evaluation seed for the CTRNN's neural noise (see
+        NEURON_NOISE_SD in physics_engine_MULTI). None uses seed 0.
     """
 
     # load blueprints / bodies / weights
@@ -172,7 +175,9 @@ def run_simulation(io_file, sim_number, gravity, headless=False, max_steps=1000,
     weights_n2j = load_matrix_from_file(files['n2j'])
 
     # Initialize world (either in graphics or headless mode)
-    world = PyBulletWorld(gravity=gravity, headless=headless, diagnostics_path=diagnostics_path)
+    world = PyBulletWorld(gravity=gravity, headless=headless, diagnostics_path=diagnostics_path,
+                          noise_seed=seed)
+    print(f"NOISE: seed={world.noise_seed}" + ("" if world.noise_seed_given else " (default; no --seed given)"))
 
     world.weights_s2n = weights_s2n
     world.weights_n2n = weights_n2n
@@ -310,6 +315,17 @@ def main():
         )
     )
 
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help=(
+            "Per-evaluation seed for the CTRNN's neural noise (normally the "
+            "agent's per-generation seed from multi_evodevo, stored in the "
+            "agent_seed database column). Omitted: seed 0."
+        )
+    )
+
     args = parser.parse_args()
 
     return run_simulation(
@@ -320,7 +336,8 @@ def main():
         max_steps=args.steps,
         diagnostics_path=args.diagnostics,
         settle=not args.no_settle,
-        settle_max_steps=args.settle_max_steps
+        settle_max_steps=args.settle_max_steps,
+        seed=args.seed
     )
 
 

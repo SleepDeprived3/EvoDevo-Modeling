@@ -11,7 +11,8 @@ from pathlib import Path
 
 
 def run_simulation_entry(io_file, sim_number, gravity, headless=True, steps=1000,
-                          diagnostics_path=None, settle=True, settle_max_steps=None):
+                          diagnostics_path=None, settle=True, settle_max_steps=None,
+                          seed=None):
     """
     Run the PyBullet physics simulation.
 
@@ -31,6 +32,8 @@ def run_simulation_entry(io_file, sim_number, gravity, headless=True, steps=1000
             A/B comparison against this fix.
         settle_max_steps (int): Step budget forwarded to main.py's
             --settle-max-steps. None uses main.py's own default.
+        seed (int): Per-evaluation neural-noise seed forwarded to main.py's
+            --seed (the agent's per-generation seed from multi_evodevo).
 
     Returns:
         int: Exit code from the simulation
@@ -63,6 +66,9 @@ def run_simulation_entry(io_file, sim_number, gravity, headless=True, steps=1000
 
     if diagnostics_path:
         cmd.extend(["--diagnostics", str(diagnostics_path)])
+
+    if seed is not None:
+        cmd.extend(["--seed", str(int(seed))])
 
     if not settle:
         cmd.append("--no-settle")
@@ -150,6 +156,17 @@ def main():
         help="Step budget for the passive settle phase. Ignored if --no-settle is given."
     )
 
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help=(
+            "Per-evaluation seed for the CTRNN's neural noise (normally the "
+            "agent's per-generation seed from multi_evodevo, stored in the "
+            "agent_seed database column). Omitted: seed 0."
+        )
+    )
+
     args = parser.parse_args()
 
     return run_simulation_entry(
@@ -160,7 +177,8 @@ def main():
         steps=args.steps,
         diagnostics_path=args.diagnostics,
         settle=not args.no_settle,
-        settle_max_steps=args.settle_max_steps
+        settle_max_steps=args.settle_max_steps,
+        seed=args.seed
     )
 
 
