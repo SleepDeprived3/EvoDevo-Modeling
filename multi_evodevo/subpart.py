@@ -19,7 +19,9 @@ Body_Characteristics = namedtuple('Body_Characteristics',
 Joint_Characteristics = namedtuple('Joint_Characteristics',
                                    ['motor', 'free',
                                     'upper_limit', 'lower_limit',
-                                    'input_num'])
+                                    # NEW (2026-11-08 integration, muscled_limbs_exp): genome-set muscle strength field
+                                    'input_num', 'strength'],
+                                   defaults=(1.0,))
 Neuron_Characteristics = namedtuple('Neuron_Characteristics',
                                     ['input_num', 'output_num'])
 Sensor_Characteristics = namedtuple('Sensor_Characteristics',
@@ -28,7 +30,83 @@ Wire_Characteristics = namedtuple('Wire_Characteristics',
                                   ['weight', 'to_joint'])
 
 
-MIN_MOUNT_ANGULAR_SEPARATION = math.pi / 36  # Minimum angular separation (45 degrees) between mounts
+MIN_MOUNT_ANGULAR_SEPARATION = math.pi / 36  # Minimum angular separation (5 degrees) between SENSOR mounts
+
+# Minimum angular separation between JOINT mounts. 0 disables the check
+# (2026-10-10): successive requested joint mounts land almost on top of each
+# other (median 0.01 deg apart), and the 5-deg check discarded nearly all of
+# them, leaving 88% of bodies with a single mount. They are now all kept; a
+# limb whose body would overlap an already-placed body is removed in the
+# physics sim instead (python_sim, LIMB_OVERLAP_POLICY = "remove"). Set to
+# math.pi / 36 to restore the old behaviour.
+MIN_JOINT_MOUNT_ANGULAR_SEPARATION = 0.0
+
+# NEW (2026-11-08 integration, muscled_limbs_exp): muscled free joints + limb-bud lateral inhibition
+# ---------------------------------------------------------------------------
+# EXPERIMENT (2026-10-18, muscled_limbs_exp): muscled joints by default and
+# limb-bud placement by lateral inhibition. Set both flags False for the
+# unmodified behaviour.
+#
+# MUSCLED_FREE_JOINTS: every free (non-rigid) joint gets a muscle. The
+# JR_AP+/JR_AP- pair no longer switches the motor on/off; its balance sets
+# muscle strength (a multiplier on the physics sim's torque cap):
+#     strength = STRENGTH_MIN + (STRENGTH_MAX - STRENGTH_MIN) * AP+ / (AP+ + AP-)
+# Grounding: mobile (synovial) joints are crossed by muscles; what varies is
+# muscle cross-section, not whether a muscle exists.
+MUSCLED_FREE_JOINTS = True
+STRENGTH_MIN = 0.1
+STRENGTH_MAX = 1.0
+#
+# JOINT_MOUNT_INHIBITION: a new joint mount starts at the gene-requested
+# direction; if that lies within JOINT_MOUNT_EXCLUSION_RAD of an existing
+# mount, it moves to the nearest direction outside every existing mount's
+# exclusion zone. If no direction is free, the mount is not added.
+# Grounding: new limb buds / primordia form where inhibition from existing
+# ones is weakest (lateral inhibition; phyllotaxis).
+JOINT_MOUNT_INHIBITION = True
+JOINT_MOUNT_EXCLUSION_RAD = math.pi / 4
+
+
+def _fibonacci_sphere(n=2000):
+    i = np.arange(n) + 0.5
+    phi = np.arccos(1 - 2 * i / n)
+    theta = math.pi * (1 + 5 ** 0.5) * i
+    return np.stack([np.cos(theta) * np.sin(phi),
+                     np.sin(theta) * np.sin(phi),
+                     np.cos(phi)], axis=1)
+
+
+_CANDIDATE_DIRS = _fibonacci_sphere()
+
+
+def place_by_inhibition(requested, existing, exclusion=None):
+    """Return the unit direction closest to `requested` that is at least
+    `exclusion` radians from every vector in `existing`, or None if there
+    is no such direction."""
+    if exclusion is None:
+        exclusion = JOINT_MOUNT_EXCLUSION_RAD
+    cos_ex = math.cos(exclusion)
+    if not existing:
+        return requested
+    E = np.asarray(existing, dtype=float)
+    E = E / np.linalg.norm(E, axis=1, keepdims=True)
+    if np.max(E.dot(requested)) <= cos_ex + 1e-9:
+        return requested
+    # Analytic try: push away from the single nearest mount along the great
+    # circle through it and the requested direction.
+    near = E[np.argmax(E.dot(requested))]
+    perp = requested - near * np.dot(requested, near)
+    if np.linalg.norm(perp) > 1e-6:
+        perp = perp / np.linalg.norm(perp)
+        cand = near * math.cos(exclusion + 1e-4) + perp * math.sin(exclusion + 1e-4)
+        if np.max(E.dot(cand)) <= cos_ex + 1e-9:
+            return cand.astype('f')
+    # General case: nearest allowed direction on a dense sphere grid.
+    ok = np.max(_CANDIDATE_DIRS.dot(E.T), axis=1) <= cos_ex
+    if not np.any(ok):
+        return None
+    c = _CANDIDATE_DIRS[ok]
+    return c[np.argmax(c.dot(requested))].astype('f')
 
 
 class BodyPart(Part):
@@ -90,8 +168,14 @@ class BodyPart(Part):
             norm = np.linalg.norm(location)
             if norm > 0:
                 location = location / norm
-                too_close = any(
-                    math.acos(np.clip(np.dot(location, existing), -1.0, 1.0)) < MIN_MOUNT_ANGULAR_SEPARATION
+                # NEW (2026-11-08 integration, muscled_limbs_exp): limb-bud placement by lateral inhibition
+                if JOINT_MOUNT_INHIBITION:
+                    placed = place_by_inhibition(location, self.j_mount_loc)
+                    if placed is not None:
+                        self.j_mount_loc.append(np.asarray(placed, dtype='f'))
+                    return
+                too_close = MIN_JOINT_MOUNT_ANGULAR_SEPARATION > 0 and any(
+                    math.acos(np.clip(np.dot(location, existing), -1.0, 1.0)) < MIN_JOINT_MOUNT_ANGULAR_SEPARATION
                     for existing in self.j_mount_loc
                 )
                 if not too_close:
@@ -201,6 +285,13 @@ class JointPart(Part):
         and one value for each limit in radians (upper/lower)"""
         motor = (self.reg_active_passive[0] - self.reg_active_passive[1]) > 0
         free = (self.reg_free_rigid[0] - self.reg_free_rigid[1]) > 0
+        # NEW (2026-11-08 integration, muscled_limbs_exp): every free joint is muscled; AP regulators set strength
+        strength = 1.0
+        if MUSCLED_FREE_JOINTS:
+            ap_total = self.reg_active_passive[0] + self.reg_active_passive[1]
+            balance = (self.reg_active_passive[0] / ap_total) if ap_total > 0 else 0.5
+            strength = round(STRENGTH_MIN + (STRENGTH_MAX - STRENGTH_MIN) * balance, 5)
+            motor = bool(free)
         try:
             upper_ratio = ((float(self.reg_upper_lower[0]) -
                            self.reg_upper_lower[1]) /
@@ -233,7 +324,7 @@ class JointPart(Part):
         self.characteristics = Joint_Characteristics(motor, free,
                                                      round(upper_limit, 5),
                                                      round(lower_limit, 5),
-                                                     inputs)
+                                                     inputs, strength)  # NEW (2026-11-08 integration, muscled_limbs_exp): strength
 
         def get_characteristics(self):
             if any(self.characteristics):

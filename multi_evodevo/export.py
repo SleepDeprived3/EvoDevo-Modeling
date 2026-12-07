@@ -33,9 +33,10 @@ def export_joints(joint_blueprints, io_file, sim_num):
     """
     joint_blueprints_file = ''.join((io_file, 'j_bf_', str(sim_num), '.dat'))
     mode = select_mode(joint_blueprints_file)
+    # NEW (2026-11-08 integration, muscled_limbs_exp): 13th column = muscle strength
     output_row = ('{index},{body1},{body2},{x_loc},{y_loc},'
                   '{z_loc},{x_axis},{y_axis},{z_axis},'
-                  '{lower_limit},{upper_limit},{motor}\n')
+                  '{lower_limit},{upper_limit},{motor},{strength}\n')
     with open(joint_blueprints_file, mode) as wf:
         for part in joint_blueprints:
             wf.write(output_row.format(**part._asdict()))

@@ -3,6 +3,8 @@ workable blueprint for the simulation to use.
 
 Author: Joshua Hawthorne-Madell
 """
+# NEW (2026-11-08 integration, perpendicular_axis): numpy used for the hinge axis
+import numpy as np
 import pprint as pp
 import itertools
 from collections import namedtuple
@@ -20,7 +22,9 @@ OutputJoint = namedtuple('OutputJoint', ['index', 'body1', 'body2',
                                          'x_loc', 'y_loc', 'z_loc',
                                          'x_axis', 'y_axis', 'z_axis',
                                          'lower_limit', 'upper_limit',
-                                         'motor'])
+                                         # NEW (2026-11-08 integration, muscled_limbs_exp): strength column
+                                         'motor', 'strength'],
+                       defaults=(1.0,))
 OutputSensor = namedtuple('OutputSensor', ['sensor', 'body_index',
                                            'mount_x', 'mount_y',
                                            'mount_z'])
@@ -92,10 +96,17 @@ def frame_to_send(developed_parts, frame_parts):
                    base_size * mount_vector[1])
         joint_z = (bodypart_list[base_index].z_loc +
                    base_size * mount_vector[2])
-        axis_decider = mount_vector.tolist().index(min(mount_vector))
-        axis_x = 1 if axis_decider == 0 else 0
-        axis_y = 1 if axis_decider == 1 else 0
-        axis_z = 1 if axis_decider == 2 else 0
+        # NEW (2026-11-08 integration, perpendicular_axis): hinge axis perpendicular to the limb
+        # EXPERIMENT (perpendicular hinge): start from the world axis on which
+        # the limb direction has its smallest |component| and remove its
+        # along-limb part, so the hinge axis is exactly perpendicular to the
+        # limb (flexion/extension, no axial twist).
+        m = np.asarray(mount_vector, dtype=float)
+        m = m / np.linalg.norm(m)
+        e = np.zeros(3); e[int(np.argmin(np.abs(m)))] = 1.0
+        a = e - np.dot(e, m) * m
+        a = a / np.linalg.norm(a)
+        axis_x, axis_y, axis_z = round(float(a[0]), 6), round(float(a[1]), 6), round(float(a[2]), 6)
 
         making_joint = joint_list[part.joint]
         out_joint = OutputJoint(joint_id, base_index, body_index,
@@ -103,7 +114,8 @@ def frame_to_send(developed_parts, frame_parts):
                                 axis_x, axis_y, axis_z,
                                 making_joint.characteristics.lower_limit,
                                 making_joint.characteristics.upper_limit,
-                                making_joint.characteristics.motor)
+                                making_joint.characteristics.motor,
+                                making_joint.characteristics.strength)  # NEW (2026-11-08 integration, muscled_limbs_exp): strength
         jointpart_list.append(out_joint)
         joint_id += 1
 

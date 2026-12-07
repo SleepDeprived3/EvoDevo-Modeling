@@ -3,11 +3,34 @@
 Author: Joshua Hawthorne-Madell
 """
 import itertools
+# NEW (2026-11-08 integration, network_fix_exp): os, for the TROPHIC_WIRING switch
+import os
 from more_itertools import peekable
 from collections import namedtuple
 
 from part import (Part, RegulatorPool)
 from subpart import (BodyPart, JointPart, NeuronPart, SensorPart, WirePart)
+
+# NEW (2026-11-08 integration, network_fix_exp): trophic (target-dependent) wiring
+# EXPERIMENT (network_fix_exp, 2026-11-02; see claude/network-fix-experiment.md).
+# Off by default: TROPHIC_WIRING=1 turns on two target-dependent rules modelled
+# on developmental neurotrophic support (motor neurons that fail to obtain
+# trophic support from a target die; ~50-60% of spinal motor neurons are lost
+# this way -- Gould & Oppenheim 2010):
+#   1. A joint that cannot move (no motor, or upper limit == lower limit)
+#      offers no input slots, so no wire is dealt to it.
+#   2. After wiring, a neuron with no target (no wire to a joint and none to a
+#      different neuron) is removed, and all wires are dealt again among the
+#      survivors. Repeats until every remaining neuron has a target.
+# A robot left with no neurons is then invalid, exactly as one that developed
+# none already is (runit.run_one aborts on an empty ANN part list).
+TROPHIC_WIRING = os.environ.get("TROPHIC_WIRING", "0") == "1"
+
+
+def joint_can_move(joint_part):
+    """True if the developed joint has a motor and a non-zero range."""
+    ch = joint_part.characteristics
+    return bool(ch.motor) and float(ch.upper_limit) != float(ch.lower_limit)
 
 
 Body = namedtuple('Body', ['body_index', 'mounts_used', 'mounts_total'])
@@ -258,8 +281,11 @@ def jump_generator(generator, mount_list):
 
 
 def select_wire_parts(developed_parts, frame_parts,
-                      neuron_parts, sensor_parts):
-    """Returns the set of wires to be used in bulding the robot."""
+                      neuron_parts, sensor_parts, movable_joints_only=False):  # NEW (2026-11-08 integration, network_fix_exp): movable_joints_only
+    """Returns the set of wires to be used in bulding the robot.
+
+    movable_joints_only (TROPHIC_WIRING experiment): joints that cannot move
+    offer no input slots."""
     wire_list = [i for i in developed_parts
                  if i.__class__ == WirePart]
     unused_wires = [c for c in enumerate(wire_list)]
@@ -274,7 +300,10 @@ def select_wire_parts(developed_parts, frame_parts,
     # Create mount information holders
     joint_ins = [Mount(part_index=part.joint,
                        mounts_used=0,
-                       mounts_total=joint_list[part.joint].characteristics.input_num)
+                       # NEW (2026-11-08 integration, network_fix_exp): immovable joints offer no input slots
+                       mounts_total=(joint_list[part.joint].characteristics.input_num
+                                     if (not movable_joints_only or joint_can_move(joint_list[part.joint]))
+                                     else 0))
                  for part in frame_parts[1]]
     try:
         neuron_ins = [Mount(part_index=part.neuron,
@@ -446,4 +475,45 @@ def select_ann_parts(developed_parts, frame_parts):
     sensor_parts = select_sensor_parts(developed_parts, frame_parts)
     wire_parts = select_wire_parts(developed_parts, frame_parts,
                                 neuron_parts, sensor_parts)
+    # NEW (2026-11-08 integration, network_fix_exp): trophic re-wiring
+    if TROPHIC_WIRING:
+        original = [neuron_parts, sensor_parts, wire_parts]
+        # Rule 1 (no wires to joints that cannot move) acts inside
+        # select_wire_parts, so re-deal once with it in force.
+        all_neurons = neuron_parts
+        rule1_wires = select_wire_parts(developed_parts, frame_parts,
+                                        neuron_parts, sensor_parts, True)
+        wire_parts = rule1_wires
+        # Rule 2: neurons without a target die; re-deal among the survivors.
+        while neuron_parts:
+            keep = neurons_with_targets(wire_parts, len(neuron_parts))
+            if len(keep) == len(neuron_parts):
+                break
+            neuron_parts = [neuron_parts[i] for i in keep]
+            wire_parts = (select_wire_parts(developed_parts, frame_parts,
+                                            neuron_parts, sensor_parts, True)
+                          if neuron_parts else [])
+        # The trophic rules must not change whether a robot is valid: runit
+        # aborts a robot whose ANN part lists are empty (an existing rule).
+        if not neuron_parts:
+            # Every neuron lacked a target. Keep them, with the rule-1 wiring:
+            # none of them reaches a joint (that is why they would die), so
+            # they cannot affect behaviour, but the robot stays valid.
+            neuron_parts, wire_parts = all_neurons, rule1_wires
+        if wire_parts == [] and original[2] != []:
+            # No wire can go anywhere useful: every original wire went to a
+            # joint that cannot move, so the original network is inert too.
+            return original
     return [neuron_parts, sensor_parts, wire_parts]
+
+
+# NEW (2026-11-08 integration, network_fix_exp): helper for trophic wiring
+def neurons_with_targets(wire_parts, num_neurons):
+    """Indices (into the selected neuron list) of neurons that send at least
+    one wire to a joint or to a different neuron."""
+    has_target = [False] * num_neurons
+    for w in wire_parts:
+        if w.from_type is NeuronPart and (w.to_type is JointPart or
+                                          w.to_index != w.from_index):
+            has_target[w.from_index] = True
+    return [i for i in range(num_neurons) if has_target[i]]

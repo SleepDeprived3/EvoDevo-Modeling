@@ -17,7 +17,9 @@ project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if project_root not in sys.path:
     sys.path.insert(0, project_root)
 
-from simulation.python_sim.runit import run_simulation_entry
+# NEW (2026-12-07): the runner lives in simulation/python_sim_revised/runner/ (its main.py imports the
+# split engine in simulation/python_sim_revised/engine/).
+from simulation.python_sim_revised.interface.runit import run_simulation_entry
 
 
 SimulationData = namedtuple('SimulationData', ['fitness'])
@@ -32,12 +34,17 @@ def grab_data(data_file):
         return SimulationData(*lines)
 
 
-def run_simulation(io_file, sim_num, test=False, grav=-9.81):
+def run_simulation(io_file, sim_num, test=False, grav=-9.81, seed=None):
     """
     Returns fitness after running the simulation.
+
+    seed: the agent's per-generation seed (runit.run_one's seeds[sim_num]),
+    forwarded to the physics sim as its neural-noise seed so a whole run is
+    reproducible from the master seed. None -> the sim's default (seed 0).
     """
+    seed_args = [] if seed is None else ['--seed', str(int(seed))]
     base_dir = os.path.dirname(os.path.abspath(__file__))
-    runit_script = os.path.join(base_dir, '../simulation/python_sim/runit.py')
+    runit_script = os.path.join(base_dir, '../simulation/python_sim_revised/interface/runit.py')  
     
     data_file = os.path.join(os.path.abspath(io_file), f'sim_{sim_num}.dat')
     check_file = check_file = os.path.join(os.path.abspath(io_file), f'buffer_{sim_num}.dat')
@@ -59,7 +66,8 @@ def run_simulation(io_file, sim_num, test=False, grav=-9.81):
                     '-f', os.path.abspath(io_file),
                     '-n', str(sim_num),
                     '-g', str(grav),
-                    '--headless'
+                    '--headless',
+                    *seed_args
                 ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60) 
         except subprocess.TimeoutExpired:
             print(f"ERROR: Simulation {sim_num} hung and was forcefully terminated.")
@@ -70,7 +78,8 @@ def run_simulation(io_file, sim_num, test=False, grav=-9.81):
             str(sim_num), 
             str(grav), 
             headless=False, 
-            steps=3000#1000
+            steps=5000,#1000
+            seed=seed
         )
         
 
