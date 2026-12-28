@@ -2,13 +2,15 @@
 Robot part blueprints (bodies, joints, sensors) and the invalid-body-plan error.
 
 Moved from physics_engine_revised.py; see that file for the module layout.
+
+KJH
 """
 
 
 
 
 
-class BodyPart: ###
+class BodyPart: 
     """
     Represents a rigid body (sphere) in the simulation
     Properties include the sphere's ID, position (x,y,z), and size (radius)
@@ -21,9 +23,7 @@ class BodyPart: ###
         self.size = size
 
 
-
-
-class JointPart: ###
+class JointPart: 
     """
     Represents a hinge constraint between two bodies
     Properties include the joint's ID, connecting bodies, 
@@ -67,7 +67,8 @@ class JointPart: ###
         # Pivot-to-child-centre distance recorded by the clamp, for diagnostics.
         self.clamp_diag_child_pivot_offset = None
 
-class SensorPart: ###
+
+class SensorPart: 
     """
     Represents a touch sensor attached to a body
     Properties include the sensor's ID, associated body, and relative position (x,y,z)

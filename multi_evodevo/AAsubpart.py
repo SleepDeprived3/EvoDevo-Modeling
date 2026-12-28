@@ -19,9 +19,9 @@ Body_Characteristics = namedtuple('Body_Characteristics',
 Joint_Characteristics = namedtuple('Joint_Characteristics',
                                    ['motor', 'free',
                                     'upper_limit', 'lower_limit',
-                                    # NEW (2026-11-08 integration, muscled_limbs_exp): genome-set muscle strength field
-                                    'input_num', 'strength'],
-                                   defaults=(1.0,))
+                                    'input_num', 'strength',
+                                    'tendon_strain'],
+                                   defaults=(1.0, None))
 Neuron_Characteristics = namedtuple('Neuron_Characteristics',
                                     ['input_num', 'output_num'])
 Sensor_Characteristics = namedtuple('Sensor_Characteristics',
@@ -53,7 +53,20 @@ MIN_JOINT_MOUNT_ANGULAR_SEPARATION = 0.0
 #     strength = STRENGTH_MIN + (STRENGTH_MAX - STRENGTH_MIN) * AP+ / (AP+ + AP-)
 # Grounding: mobile (synovial) joints are crossed by muscles; what varies is
 # muscle cross-section, not whether a muscle exists.
-MUSCLED_FREE_JOINTS = True
+# NEW (2026-12-14): read from sim_config (DevelopmentConfig, env MUSCLED_FREE_JOINTS); default off, as before.
+import os as _os, sys as _sys
+_REPO_ROOT = _os.path.abspath(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..'))
+if _REPO_ROOT not in _sys.path:
+    _sys.path.insert(0, _REPO_ROOT)
+from engine.AA_sim_config import DevelopmentConfig as _DevelopmentConfig
+_DEV = _DevelopmentConfig.from_env()
+MUSCLED_FREE_JOINTS = _DEV.muscled_free_joints
+# NEW (2026-12-27): free/rigid rule and FR-balance tendon compliance (sim_config DevelopmentConfig, FREE_RIGID_RULE)
+FREE_RIGID_RULE = _DEV.free_rigid_rule
+FR_RIGID_THRESHOLD = _DEV.fr_rigid_threshold
+FR_PSEUDOCOUNT = _DEV.fr_pseudocount
+TENDON_STRAIN_MIN = _DEV.tendon_strain_min
+TENDON_STRAIN_MAX = _DEV.tendon_strain_max
 STRENGTH_MIN = 0.1
 STRENGTH_MAX = 1.0
 #
@@ -285,6 +298,18 @@ class JointPart(Part):
         and one value for each limit in radians (upper/lower)"""
         motor = (self.reg_active_passive[0] - self.reg_active_passive[1]) > 0
         free = (self.reg_free_rigid[0] - self.reg_free_rigid[1]) > 0
+        tendon_strain = None
+        if FREE_RIGID_RULE == "threshold":
+            # NEW (2026-12-27): no FR regulators (b = 0) = a free joint; enough net FR- makes it rigid, and the
+            # balance sets the tendon's compliance on a log scale centred on the default (sim_config DevelopmentConfig)
+            fr_plus, fr_minus = self.reg_free_rigid
+            prior = 2.0 * FR_PSEUDOCOUNT * max(1, self.num_updates)
+            balance = (fr_plus - fr_minus) / (fr_plus + fr_minus + prior) if (fr_plus + fr_minus + prior) > 0 else 0.0
+            free = balance > -FR_RIGID_THRESHOLD
+            if free:
+                level = max(-1.0, min(1.0, balance / FR_RIGID_THRESHOLD))
+                strain_mid = math.sqrt(TENDON_STRAIN_MIN * TENDON_STRAIN_MAX)
+                tendon_strain = round(strain_mid * (TENDON_STRAIN_MAX / strain_mid) ** level, 5)
         # NEW (2026-11-08 integration, muscled_limbs_exp): every free joint is muscled; AP regulators set strength
         strength = 1.0
         if MUSCLED_FREE_JOINTS:
@@ -324,7 +349,7 @@ class JointPart(Part):
         self.characteristics = Joint_Characteristics(motor, free,
                                                      round(upper_limit, 5),
                                                      round(lower_limit, 5),
-                                                     inputs, strength)  # NEW (2026-11-08 integration, muscled_limbs_exp): strength
+                                                     inputs, strength, tendon_strain)  # NEW (2026-11-08 integration, muscled_limbs_exp): strength
 
         def get_characteristics(self):
             if any(self.characteristics):

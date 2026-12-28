@@ -9,7 +9,7 @@ KJH
 
 
 import math
-from sim_config import CONFIG, REFERENCE_MOMENT_ARM, REFERENCE_SIZE
+from .AA_sim_config import CONFIG, REFERENCE_MOMENT_ARM, REFERENCE_SIZE
 
 
 # ---- HILL FORCE ----

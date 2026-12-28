@@ -3,17 +3,14 @@
 name: ECE_model_2.0
 
 channels:                  
-  - conda-forge                # primary: scientific/robotics packages
-  - defaults                   # fallback
+  - conda-forge           
+  - defaults               
 
 dependencies:
   - python=3.11                
   - numpy
   - scipy
   - pybullet
-  - cmake
-  - gcc
-  - make
   - more-itertools
   - tqdm
-  - cProfile
+  - pandas

@@ -12,9 +12,9 @@ import os
 import time
 import pybullet as p
 
-# NEW (2026-12-07): the pipeline uses the split engine in simulation/python_sim_revised/engine/
-# (settings in simulation/python_sim_revised/sim_config.py), one folder up from this runner.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+# NEW (2026-12-07): the pipeline uses the split engine in simulation/python_sim_revised/engine/.
+# (2026-12-25 layout: this runner sits beside engine/, and the settings are engine/sim_config.py.)
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # python_sim_revised/ (holds engine/); 2026-12-25 layout
 from engine.world import PyBulletWorld
 from engine.parts import (
     BodyPart,
@@ -85,6 +85,8 @@ def load_blueprints_from_file(filename, file_type): ###
                 # NEW (2026-11-08 integration, muscled_limbs_exp): optional 13th column =
                 # genome-set muscle strength (multiplier on the torque cap).
                 joint.strength = float(parts[12]) if len(parts) > 12 and parts[12].strip() else 1.0
+                # NEW (2026-12-27): optional 14th column = genome-set tendon strain (used with TENDON_STRAIN_MODE=gene)
+                joint.tendon_strain = float(parts[13]) if len(parts) > 13 and parts[13].strip() else None
                 joint_count = joint_count + 1
                 results.append(joint)
             
@@ -160,6 +162,83 @@ def build_blueprint_filenames(io_file, sim_number):
 
 
 
+def save_robot_record(world, io_file, sim_number, status, joints=None, sensors=None):
+    """NEW (2026-12-28): write sim_<n>_robot.json beside sim_<n>.dat, describing the robot as the
+    builder actually built it (after limb pruning, range clamping and network mapping), for the
+    run database's `robots` table (multi_evodevo/AArunit.py). It is written after scoring, so it
+    can't change the result. `joints` and `sensors` are the blueprint lists in file order (their
+    positions are the network matrices' joint columns and sensor rows).
+
+    status: 'ok', 'invalid_build' (no robot), or 'settle_rejected' (built, then rejected)."""
+    import json
+    try:
+        record = _robot_record(world, status, joints, sensors)
+    except Exception as error:   # a record bug must never cost a result (fitness is already saved)
+        record = {"status": "record_error", "error": repr(error)}
+    with open(os.path.join(os.path.abspath(io_file), f'sim_{sim_number}_robot.json'), 'w') as fw:
+        json.dump(record, fw)
+
+
+def _robot_record(world, status, joints, sensors):
+    """the dict save_robot_record writes (NEW 2026-12-28)"""
+    record = {"status": status}
+    built = getattr(world, 'robot_id', None) is not None and joints is not None
+    if built:
+        bodies = list(getattr(world, 'body_parts', []))
+        record["body_sizes"] = [round(float(b.size), 6) for b in bodies]
+        built_joints = list(getattr(world, 'joint_parts', []))
+        built_ids = {id(j) for j in built_joints}
+        muscled = set(getattr(world, 'muscle_params', {}) or {})
+        jrows = []
+        for pos, joint in enumerate(joints):
+            if id(joint) not in built_ids:
+                continue
+            idx = world.joint_indices_map.get(joint.id)
+            rigid = bool(getattr(joint, 'is_rigid', False))
+            # built range (after the builder's geometry clamp) and the evolved range it came from
+            lo, hi = float(joint.lower_limit), float(joint.upper_limit)
+            elo = getattr(joint, 'evolved_lower_limit', None)
+            ehi = getattr(joint, 'evolved_upper_limit', None)
+            elo = lo if elo is None else float(elo)
+            ehi = hi if ehi is None else float(ehi)
+            jrows.append({"col": pos, "id": joint.id, "free": not rigid,
+                          "muscle": idx is not None and idx in muscled,
+                          "strength": float(getattr(joint, 'strength', 1.0)),
+                          "tendon_strain": getattr(joint, 'tendon_strain', None),
+                          "limits": [round(lo, 6), round(hi, 6)],
+                          "evolved_limits": [round(elo, 6), round(ehi, 6)]})
+        record["joints"] = jrows
+        kept_sensors = {id(s_) for s_ in getattr(world, 'sensors', [])}
+        s_rows = [r for r, s_ in enumerate(sensors or []) if id(s_) in kept_sensors]
+        n_neurons = len(world.weights_n2n) if world.weights_n2n else (
+            len(world.weights_n2j) if world.weights_n2j else 0)
+        j_cols = [j["col"] for j in jrows]
+        edges = []
+        def add(matrix, src, dst, rows, cols):
+            for r in rows:
+                if r >= len(matrix or []):
+                    continue
+                for c in cols:
+                    if c < len(matrix[r]) and matrix[r][c] != 0:
+                        edges.append([f"{src}{r}", f"{dst}{c}", round(float(matrix[r][c]), 6)])
+        add(world.weights_s2n, "s", "n", s_rows, range(n_neurons))
+        add(world.weights_n2n, "n", "n", range(n_neurons), range(n_neurons))
+        add(world.weights_s2j, "s", "j", s_rows, j_cols)
+        add(world.weights_n2j, "n", "j", range(n_neurons), j_cols)
+        # working neurons: a directed path to a built, muscled joint
+        targets = {f"j{j['col']}" for j in jrows if j["muscle"]}
+        reach = set(targets)
+        changed = True
+        while changed:
+            changed = False
+            for a, b, _ in edges:
+                if b in reach and a not in reach:
+                    reach.add(a); changed = True
+        record["network"] = {"s": s_rows, "n": n_neurons, "j": j_cols, "edges": edges}
+        record["n_working_neurons"] = sum(1 for k in range(n_neurons) if f"n{k}" in reach)
+    return record
+
+
 def run_simulation(io_file, sim_number, gravity, headless=False, max_steps=5000,
                     diagnostics_path=None, settle=True, settle_max_steps=None,
                     seed=None):
@@ -211,12 +290,14 @@ def run_simulation(io_file, sim_number, gravity, headless=False, max_steps=5000,
         print(error)
         output_file = os.path.join(os.path.abspath(io_file), f'sim_{sim_number}.dat')
         world.save_position(output_file, completed=False)
+        save_robot_record(world, io_file, sim_number, 'invalid_build')   # NEW (2026-12-28)
         world.disconnect()
         return 0
 
     if robot_id is None:
         output_file = os.path.join(os.path.abspath(io_file), f'sim_{sim_number}.dat')
         world.save_position(output_file, completed=False)
+        save_robot_record(world, io_file, sim_number, 'invalid_build')   # NEW (2026-12-28)
         world.disconnect()
         return 0
 
@@ -250,6 +331,7 @@ def run_simulation(io_file, sim_number, gravity, headless=False, max_steps=5000,
             print(error)
             output_file = os.path.join(os.path.abspath(io_file), f'sim_{sim_number}.dat')
             world.save_position(output_file, completed=False)
+            save_robot_record(world, io_file, sim_number, 'settle_rejected', joints, sensors)   # NEW (2026-12-28)
             world.disconnect()
             return 0
 
@@ -271,6 +353,7 @@ def run_simulation(io_file, sim_number, gravity, headless=False, max_steps=5000,
     # Save final position
     output_file = os.path.join(os.path.abspath(io_file), f'sim_{sim_number}.dat')
     world.save_position(output_file, completed=True)
+    save_robot_record(world, io_file, sim_number, 'ok', joints, sensors)   # NEW (2026-12-28)
 
     
     # Cleanup

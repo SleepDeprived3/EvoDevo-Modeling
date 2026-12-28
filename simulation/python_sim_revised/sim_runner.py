@@ -1,4 +1,4 @@
-"""runit.py
+"""sim_runner.py (renamed from interface/runit.py, 2026-12-25)
 Calls the physics engine world every time we want to run a simulation.
 
 Author: James Hatch

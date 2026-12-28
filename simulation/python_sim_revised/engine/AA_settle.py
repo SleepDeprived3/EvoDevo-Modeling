@@ -1,14 +1,15 @@
 """
-Passive pre-episode settle and self-penetration measurement.
+Settle:
+Methods for passive pre-simulation robot settling and self-penetration measurement.
 
-Moved from physics_engine_revised.py; see that file for the module layout.
+KJH
 """
 
 import pybullet as p
 import numpy as np
 import math
 
-from sim_config import CONFIG
+from .AA_sim_config import CONFIG
 
 from .parts import InvalidBodyPlanError
 
@@ -18,15 +19,17 @@ class SettleMixin:
 
 
     def max_self_penetration(self):
-        """Deepest current contact between two of the robot's own bodies, as a
-        fraction of the smaller body's radius (0 if none)."""
+        """Finds the deepest initial contact between two of the robot's own bodies, as a fraction of the smaller body's radius."""
+        # returns 0 if none
         if self.robot_id is None:
             return 0.0
         size_of_link = {}
+        # finds the size of all bodies
         for bp in self.body_parts:
             if bp.id in self.bodies:
                 size_of_link[self.bodies[bp.id]] = float(bp.size)
         worst = 0.0
+        # finds the largest amount of (relative) contact by looping over all contact points
         for cp in p.getContactPoints(bodyA=self.robot_id, bodyB=self.robot_id, physicsClientId=self.client):
             if cp[8] >= 0.0:
                 continue
@@ -36,10 +39,13 @@ class SettleMixin:
         return worst
 
 
-    def settle(self, max_steps=CONFIG.settle.max_steps,
-               linear_velocity_threshold=CONFIG.settle.linear_velocity_threshold,
-               angular_velocity_threshold=CONFIG.settle.angular_velocity_threshold,
-               stable_steps_required=CONFIG.settle.stable_steps_required):
+    def settle(
+            self, 
+            max_steps=CONFIG.settle.max_steps,
+            linear_velocity_threshold=CONFIG.settle.linear_velocity_threshold,
+            angular_velocity_threshold=CONFIG.settle.angular_velocity_threshold,
+            stable_steps_required=CONFIG.settle.stable_steps_required
+            ):
         """Passive pre-episode settle: hold the opening posture until the robot is at rest,
         then re-anchor the fitness origin."""
         if self.robot_id is None:
@@ -175,9 +181,8 @@ class SettleMixin:
                 f"settled posture has self-penetration {self.settle_max_self_penetration:.3f} "
                 f"of the smaller radius (limit {CONFIG.settle.penetration_fraction})")
 
-        base_position, _ = p.getBasePositionAndOrientation(
-            self.robot_id, physicsClientId=self.client
-        )
+        # NEW (2026-12-14, restored 2026-12-27): the origin is the scored point (base by default, centre of mass with FITNESS_POINT=com)
+        base_position = self.scored_position()
         self.origin_x = float(base_position[0])
         self.origin_y = float(base_position[1])
 

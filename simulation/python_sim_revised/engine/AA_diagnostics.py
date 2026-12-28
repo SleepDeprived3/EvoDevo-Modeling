@@ -7,13 +7,11 @@ Moved from physics_engine_revised.py; see that file for the module layout.
 import pybullet as p
 import numpy as np
 
-from sim_config import CONFIG
+from .AA_sim_config import CONFIG
 
 
 class DiagnosticsMixin:
     """PyBulletWorld methods that record joint states and diagnostics."""
-
-
 
     def _update_last_joint_states(self):
         """Read every joint's position, velocity and applied torque into

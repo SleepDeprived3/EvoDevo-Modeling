@@ -6,7 +6,7 @@ Author: Joshua Hawthorne-Madell
 
 from my_table import table
 from part import Part
-from subpart import (BodyPart, JointPart, NeuronPart, SensorPart, WirePart)
+from AAsubpart import (BodyPart, JointPart, NeuronPart, SensorPart, WirePart)
 import random
 
 

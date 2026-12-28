@@ -7,7 +7,7 @@ KJH
 import pybullet as p
 import numpy as np
 
-from sim_config import CONFIG, GROUND_LATERAL_DEFAULT
+from .AA_sim_config import CONFIG, GROUND_LATERAL_DEFAULT
 
 
 class GroundMixin:

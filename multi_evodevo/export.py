@@ -39,7 +39,12 @@ def export_joints(joint_blueprints, io_file, sim_num):
                   '{lower_limit},{upper_limit},{motor},{strength}\n')
     with open(joint_blueprints_file, mode) as wf:
         for part in joint_blueprints:
-            wf.write(output_row.format(**part._asdict()))
+            row = output_row.format(**part._asdict())
+            # NEW (2026-12-27): 14th column = genome-set tendon strain, only when development set one
+            # (FREE_RIGID_RULE=threshold), so default blueprints are unchanged
+            if getattr(part, 'tendon_strain', None) is not None:
+                row = row[:-1] + ',{}\n'.format(part.tendon_strain)
+            wf.write(row)
 
 
 def export_sensors(sensor_blueprints, io_file, sim_num):

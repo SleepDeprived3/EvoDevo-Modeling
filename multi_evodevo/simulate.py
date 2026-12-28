@@ -4,22 +4,18 @@ and runs the Bullet Physics app to simulate a "life" of a robot.
 Author: Joshua Hawthorne-Madell
 """
 import os
-import time
+import pdb
 import sys
+import time
 import subprocess
 from pathlib import Path
 from collections import namedtuple
-
-import pdb
-
+from simulation.python_sim_revised.sim_runner import run_simulation_entry
 
 project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if project_root not in sys.path:
     sys.path.insert(0, project_root)
 
-# NEW (2026-12-07): the runner lives in simulation/python_sim_revised/runner/ (its main.py imports the
-# split engine in simulation/python_sim_revised/engine/).
-from simulation.python_sim_revised.interface.runit import run_simulation_entry
 
 
 SimulationData = namedtuple('SimulationData', ['fitness'])
@@ -44,7 +40,7 @@ def run_simulation(io_file, sim_num, test=False, grav=-9.81, seed=None):
     """
     seed_args = [] if seed is None else ['--seed', str(int(seed))]
     base_dir = os.path.dirname(os.path.abspath(__file__))
-    runit_script = os.path.join(base_dir, '../simulation/python_sim_revised/interface/runit.py')  
+    runit_script = os.path.join(base_dir, '../simulation/python_sim_revised/sim_runner.py')  
     
     data_file = os.path.join(os.path.abspath(io_file), f'sim_{sim_num}.dat')
     check_file = check_file = os.path.join(os.path.abspath(io_file), f'buffer_{sim_num}.dat')
@@ -82,7 +78,6 @@ def run_simulation(io_file, sim_num, test=False, grav=-9.81, seed=None):
             seed=seed
         )
         
-
     # safety timeout 2
     start_time = time.time()
     while not os.path.isfile(data_file):

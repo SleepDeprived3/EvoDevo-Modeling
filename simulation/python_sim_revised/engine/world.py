@@ -11,9 +11,9 @@ import numpy as np
 import math
 import csv
 
-from sim_config import CONFIG, NOISE_STREAM_ID
+from .AA_sim_config import CONFIG, NOISE_STREAM_ID
 
-from .muscle_actuation import ActuationMixin
+from .AA_muscle_actuation import ActuationMixin
 from .AA_builder import BuilderMixin
 from .AA_ctrnn import ControllerMixin
 from .AA_diagnostics import DiagnosticsMixin
@@ -111,6 +111,7 @@ class PyBulletWorld(GroundMixin, PlacementMixin, BuilderMixin, SensingMixin, Act
         # measured state separate from the requested target makes it possible
         # to tell a silent ANN from a motor/constraint that is not moving.
         self.last_motor_targets = {}
+        self.joints_resting_on_body = set()  # NEW (2026-12-14): joints holding on another body this step (OUTPUT_MAP=range)
         self.last_motor_commands = {}
         self.last_target_velocities = {}
         self.last_torque_caps = {}
@@ -193,6 +194,8 @@ class PyBulletWorld(GroundMixin, PlacementMixin, BuilderMixin, SensingMixin, Act
         else:
             self.neuron_state = saved_state
 
+        self_contacts = None  # fetched once per call, only for OUTPUT_MAP=range
+        self.joints_resting_on_body = set()
         for joint in self.joint_parts:
             if joint.id not in self.joint_indices_map or not getattr(joint, 'motor', False):
                 continue
@@ -208,17 +211,79 @@ class PyBulletWorld(GroundMixin, PlacementMixin, BuilderMixin, SensingMixin, Act
                 self._output_at(output_s2j, nn_index)
                 + self._output_at(output_n2j, nn_index)
             )
-            motor_command = self.tanh(motor_command) * math.pi
-            try:
-                low = float(joint.lower_limit)
-                high = float(joint.upper_limit)
-                motor_command = max(min(motor_command, high), low)
-            except Exception:
-                pass
+            if CONFIG.muscle.output_map == "range":
+                # NEW (2026-12-14, OUTPUT_MAP=range): the joint rests at its minimum angle and
+                # excitation pulls it up its clamped range: target = low + (high - low) * max(0, tanh(x/2)).
+                # Like a muscle, the input can only pull; negative input leaves the joint at rest.
+                # If another of the robot's bodies blocks the way down, the joint rests on it
+                # (holds its current angle) instead of pressing into it, until it is driven back up
+                # or the obstacle moves away.
+                low, high = sorted((float(joint.lower_limit), float(joint.upper_limit)))
+                motor_command = low + (high - low) * max(0.0, self.tanh(motor_command))
+                if self_contacts is None:
+                    self_contacts = p.getContactPoints(
+                        bodyA=self.robot_id, bodyB=self.robot_id, physicsClientId=self.client)
+                if self_contacts:
+                    angle = p.getJointState(self.robot_id, pybullet_joint_idx, physicsClientId=self.client)[0]
+                    if motor_command < angle and self._lowering_blocked(pybullet_joint_idx, self_contacts):
+                        motor_command = angle
+                        self.joints_resting_on_body.add(pybullet_joint_idx)
+            elif CONFIG.muscle.output_map == "range_mid":
+                # NEW (2026-12-13), renamed 2026-12-14: entry 35's version of the range map. The
+                # network's output range spans the joint's own (clamped) range and the joint rests
+                # mid-range: target = mid + half * tanh(x/2).
+                low, high = sorted((float(joint.lower_limit), float(joint.upper_limit)))
+                motor_command = 0.5 * (low + high) + 0.5 * (high - low) * self.tanh(motor_command)
+            else:
+                motor_command = self.tanh(motor_command) * math.pi
+                try:
+                    low = float(joint.lower_limit)
+                    high = float(joint.upper_limit)
+                    motor_command = max(min(motor_command, high), low)
+                except Exception:
+                    pass
             torque_cap = self.torque_cap_for_joint(joint)
             self.last_motor_commands[pybullet_joint_idx] = motor_command
             self.actuate_joint(pybullet_joint_idx, motor_command, self.dt, torque_cap)
 
+
+    def _subtree_links(self, link):
+        """The links that move when joint `link` turns: the link itself and all its descendants."""
+        cache = getattr(self, '_subtree_cache', None)
+        if cache is None:
+            cache = self._subtree_cache = {}
+        if link not in cache:
+            members = {link}
+            for other in range(len(self.link_parent_index)):
+                ancestor = other
+                while ancestor >= 0:
+                    if ancestor == link:
+                        members.add(other)
+                        break
+                    ancestor = self.link_parent_index[ancestor]
+            cache[link] = members
+        return cache[link]
+
+    def _lowering_blocked(self, link, self_contacts):
+        """NEW (2026-12-14): True if lowering joint `link`'s angle would push the moving side
+        (the link and its descendants) into another of the robot's own bodies it is touching."""
+        moving = self._subtree_links(link)
+        state = p.getLinkState(self.robot_id, link, computeForwardKinematics=1, physicsClientId=self.client)
+        pivot = np.array(state[4])
+        rot = np.array(p.getMatrixFromQuaternion(state[5])).reshape(3, 3)
+        axis = rot @ np.array(p.getJointInfo(self.robot_id, link, physicsClientId=self.client)[13])
+        for contact in self_contacts:
+            link_a, link_b = contact[3], contact[4]
+            a_moves, b_moves = link_a in moving, link_b in moving
+            if a_moves == b_moves:
+                continue  # both on the same side of this joint: lowering does not change this contact
+            normal_on_b = np.array(contact[7])  # points from B toward A
+            point = np.array(contact[5] if a_moves else contact[6])
+            velocity = -np.cross(axis, point - pivot)  # velocity of the moving point when the angle decreases
+            approach = -float(np.dot(velocity, normal_on_b)) if a_moves else float(np.dot(velocity, normal_on_b))
+            if approach > 1e-9:
+                return True
+        return False
 
     def step(self, headless=True):
         """Advance simulation by one timestep and process control"""

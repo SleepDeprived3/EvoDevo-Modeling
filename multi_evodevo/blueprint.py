@@ -3,7 +3,6 @@ workable blueprint for the simulation to use.
 
 Author: Joshua Hawthorne-Madell
 """
-# NEW (2026-11-08 integration, perpendicular_axis): numpy used for the hinge axis
 import numpy as np
 import pprint as pp
 import itertools
@@ -12,8 +11,8 @@ from more_itertools import peekable
 from operator import itemgetter
 
 from part import Part
-from subpart import BodyPart, JointPart, NeuronPart, SensorPart, WirePart
-from develop import Body, Joint, Sensor, Wire
+from AAsubpart import BodyPart, JointPart, NeuronPart, SensorPart, WirePart
+from AAdevelop import Body, Joint, Sensor, Wire, wire_weight
 
 
 OutputBody = namedtuple('OutputBody', ['index', 'x_loc', 'y_loc',
@@ -22,9 +21,9 @@ OutputJoint = namedtuple('OutputJoint', ['index', 'body1', 'body2',
                                          'x_loc', 'y_loc', 'z_loc',
                                          'x_axis', 'y_axis', 'z_axis',
                                          'lower_limit', 'upper_limit',
-                                         # NEW (2026-11-08 integration, muscled_limbs_exp): strength column
-                                         'motor', 'strength'],
-                       defaults=(1.0,))
+                                         'motor', 'strength',
+                                         'tendon_strain'],
+                       defaults=(1.0, None))
 OutputSensor = namedtuple('OutputSensor', ['sensor', 'body_index',
                                            'mount_x', 'mount_y',
                                            'mount_z'])
@@ -96,17 +95,16 @@ def frame_to_send(developed_parts, frame_parts):
                    base_size * mount_vector[1])
         joint_z = (bodypart_list[base_index].z_loc +
                    base_size * mount_vector[2])
-        # NEW (2026-11-08 integration, perpendicular_axis): hinge axis perpendicular to the limb
-        # EXPERIMENT (perpendicular hinge): start from the world axis on which
-        # the limb direction has its smallest |component| and remove its
-        # along-limb part, so the hinge axis is exactly perpendicular to the
-        # limb (flexion/extension, no axial twist).
-        m = np.asarray(mount_vector, dtype=float)
-        m = m / np.linalg.norm(m)
-        e = np.zeros(3); e[int(np.argmin(np.abs(m)))] = 1.0
-        a = e - np.dot(e, m) * m
-        a = a / np.linalg.norm(a)
-        axis_x, axis_y, axis_z = round(float(a[0]), 6), round(float(a[1]), 6), round(float(a[2]), 6)
+        # setting up a hinge axis perpendicular to the limb (for flexion instead of twisting)
+        # finding the direction of the mount vector
+        mount = np.asarray(mount_vector, dtype=float)
+        mount = mount / np.linalg.norm(mount)
+        # finding a reference vector that isn't parallel to the mount
+        reference = np.zeros(3); reference[int(np.argmin(np.abs(mount)))] = 1.0
+        # creating a perpendicular hinge axis
+        angled_vector = reference - np.dot(reference, mount) * mount
+        angled_vector = angled_vector / np.linalg.norm(angled_vector)
+        axis_x, axis_y, axis_z = round(float(angled_vector[0]), 6), round(float(angled_vector[1]), 6), round(float(angled_vector[2]), 6)
 
         making_joint = joint_list[part.joint]
         out_joint = OutputJoint(joint_id, base_index, body_index,
@@ -115,7 +113,8 @@ def frame_to_send(developed_parts, frame_parts):
                                 making_joint.characteristics.lower_limit,
                                 making_joint.characteristics.upper_limit,
                                 making_joint.characteristics.motor,
-                                making_joint.characteristics.strength)  # NEW (2026-11-08 integration, muscled_limbs_exp): strength
+                                making_joint.characteristics.strength,
+                                making_joint.characteristics.tendon_strain)  
         jointpart_list.append(out_joint)
         joint_id += 1
 
@@ -155,25 +154,19 @@ def sensors_to_send(sensor_parts, rotated_body_list):
 
 
 def find_wire_weight(wire_list, wire_parts, tos_type, tos, froms_type, froms):
-    """Returns the sum of weights for the wires that matche input description.
-
-    If wire isn't found, this returns 0. This is a helper function
-    for make_matrix().
+    """Returns the sum of weights for the wires that match the input description.
+    If wire isn't found, this returns 0. Used in make_matrix().
     """
-    wire_index = [i.wire for i in wire_parts
-                  if (i.from_type == froms_type and
-                      i.from_index == froms and
-                      i.to_type == tos_type and
-                      i.to_index == tos)]
-    return sum([wire_list[i].characteristics.weight
-                for i in wire_index])
+    return sum([wire_weight(wire_list, i) for i in wire_parts
+                if (i.from_type == froms_type and
+                    i.from_index == froms and
+                    i.to_type == tos_type and
+                    i.to_index == tos)])
 
 
 def make_matrix(wire_list, wire_parts, tos_type, tos, froms_type, froms):
     """Returns a input-->output matrix for the types specified in the inputs.
-
        This is a helper function for ann_to_send().
-
     """
     matrix = []
     for i in range(froms):

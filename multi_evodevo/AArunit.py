@@ -51,20 +51,54 @@ EXPERIMENT_SWITCHES = {
     # runner (simulation/python_sim/python/experiments/main.py)
     'WIRE_WEIGHT_SCALE': str(4 / (math.pi / 2)),
     'FITNESS_MODE': 'total',
+    # NEW (2026-12-14): scored point (sim_config FitnessConfig.point; 'base' = legacy, 'com' = centre of mass)
+    'FITNESS_POINT': 'base',
+    # NEW (2026-12-14): muscle speed scale (Hill curve end, servo maxVelocity, excitation saturation; 6 = legacy)
+    # and muscle strength multiplier (8 = legacy)
+    'HILL_VMAX': '6.0',
+    'MUSCLE_STRENGTH_SCALE': '8.0',
+    # NEW (2026-12-13): network output -> joint target map (sim_config MuscleConfig.output_map; 'pi' = legacy,
+    # 'range' = rest at the joint minimum (2026-12-14), 'range_mid' = entry 35's mid-range rest)
+    'OUTPUT_MAP': 'pi',
     # development (multi_evodevo/develop.py)
     'TROPHIC_WIRING': '1',
+    # NEW (2026-12-14): every free joint muscled (sim_config DevelopmentConfig; '0' = the motor gene decides, as before)
+    'MUSCLED_FREE_JOINTS': '0',
+    # NEW (2026-12-14): wiring rules (sim_config WiringConfig): wire choice by 'rotation' (legacy) or 'affinity'
+    # (chemoaffinity), wires brought by each sensor and neuron, and dealing only to parts that will be built
+    'WIRING_MODE': 'rotation',
+    'PART_WIRES': '0',
+    # NEW (2026-12-14, entry 38): neuron part-wire direction ('gene' default; 'alternate' = entry 37) and
+    # BUILT_ONLY_WIRING on by default (it fixes the pruned-limb network mapping; '0' = legacy)
+    'PART_WIRE_DIRECTION': 'gene',
+    # NEW (2026-12-21): series-elastic tendon (sim_config MuscleConfig.tendon; '0' = servo, legacy)
+    'TENDON': '0',
+    # NEW (2026-12-21): pivot-to-child surface gap as a fraction of the smaller radius (sim_config PlacementConfig)
+    'JOINT_GAP_FRACTION': '0.12',
+    # NEW (2026-12-27): free/rigid rule (sim_config DevelopmentConfig; 'sign' = legacy, 'threshold' = no FR regulators
+    # gives a free joint, enough FR- a rigid one) and its parameters, and per-joint tendon strain from the genome
+    # (sim_config MuscleConfig.tendon_strain_mode; 'fixed' = legacy, every tendon uses TENDON_STRAIN)
+    'FREE_RIGID_RULE': 'sign',
+    'FR_RIGID_THRESHOLD': '0.5',
+    'FR_PSEUDOCOUNT': '1.0',
+    'TENDON_STRAIN_MIN': '0.05',
+    'TENDON_STRAIN_MAX': '0.8',
+    'TENDON_STRAIN_MODE': 'fixed',
+    'BUILT_ONLY_WIRING': '1',
+    # NEW (2026-12-13): reciprocal neuron-to-neuron wiring (sim_config WiringConfig.reciprocal; '0' = legacy)
+    'RECIPROCAL_WIRING': '0',
 }
 for _key, _value in EXPERIMENT_SWITCHES.items():
     os.environ.setdefault(_key, _value)
 
 import part
 import initiate
-import develop
+import AAdevelop as develop   # 2026-12-27: develop.py renamed AAdevelop.py
 import blueprint
 import export
 import simulate
 import selection
-import subpart  # NEW (2026-11-08): development constants for config.json
+import AAsubpart as subpart  # 2026-12-27: subpart.py renamed AAsubpart.py; NEW (2026-11-08): development constants for config.json
 
 
 def do_cprofile(func):
@@ -147,6 +181,26 @@ def grab_pop_genome(table, agent, db='../data/population_genes.db'):
 
 
 # Create and manage simulation data
+# NEW (2026-12-28): one row per robot per generation, written with its fitness: the robot as the physics
+# builder built it (sim_<n>_robot.json from the physics process) plus each built joint's JR_FR+/JR_FR-
+# regulator totals from development. Lists are JSON text, one entry per built joint (in blueprint order;
+# joint_cols gives each one's blueprint column). status: 'ok', 'invalid_build', 'settle_rejected',
+# 'aborted' (no buildable frame or network; never simulated), 'not_simulated' (random-fitness run),
+# 'no_record' (the physics process wrote no record).
+ROBOT_TABLE_COLUMNS = (
+    ('gen', 'INT'), ('sim_num', 'INT'), ('status', 'TEXT'), ('fitness', 'REAL'),
+    ('n_bodies', 'INT'), ('body_sizes', 'TEXT'),
+    ('n_joints', 'INT'), ('joint_cols', 'TEXT'), ('joint_fr', 'TEXT'), ('joint_free', 'TEXT'),
+    ('joint_limits', 'TEXT'), ('joint_evolved_limits', 'TEXT'),
+    ('n_muscles', 'INT'), ('muscle_present', 'TEXT'), ('muscle_strength', 'TEXT'), ('tendon_strain', 'TEXT'),
+    ('n_sensors', 'INT'), ('n_neurons', 'INT'), ('n_wires', 'INT'), ('n_working_neurons', 'INT'),
+    ('network', 'TEXT'),
+)
+ROBOT_TABLE_SQL = ('CREATE TABLE IF NOT EXISTS robots ('
+                   + ', '.join('{} {}'.format(n, t) for n, t in ROBOT_TABLE_COLUMNS)
+                   + ', PRIMARY KEY (gen, sim_num))')
+
+
 def make_sql_db(population, reproduction_cond,
                 building_cond, generations, grav, db_path=None):
     mod_repro_cond = int(reproduction_cond * 10000)
@@ -187,18 +241,61 @@ def make_sql_db(population, reproduction_cond,
         buidling_error_rate REAL, germline_genes TEXT,
         somaline_genes TEXT, agent_seed INT)'''.format(i)
         c.execute(s)
+    c.execute(ROBOT_TABLE_SQL)   # NEW (2026-12-28)
     conn.commit()
     conn.close()
     return the_file
 
 
-def write_to_sql_table(db, generation, data):
-    conn = sqlite3.connect(db)
+def write_to_sql_table(db, generation, data, robot=None):
+    """Writes one robot's row to gen<generation>; NEW (2026-12-28): and its `robots` row
+    (a dict from robot_row) in the same transaction."""
+    conn = sqlite3.connect(db, timeout=60)
     c = conn.cursor()
     s = '''INSERT INTO gen{} VALUES (?, ?, ?, ?, ?, ?, ?, ?)'''.format(generation)
     c.execute(s, data)
+    if robot is not None:
+        c.execute(ROBOT_TABLE_SQL)
+        names = [n for n, _ in ROBOT_TABLE_COLUMNS]
+        c.execute('INSERT OR REPLACE INTO robots ({}) VALUES ({})'.format(
+            ', '.join(names), ', '.join('?' * len(names))), [robot.get(n) for n in names])
     conn.commit()
     conn.close()
+
+
+def robot_row(gen, sim_num, fitness, status, record=None, fr_by_col=None):
+    """NEW (2026-12-28): the `robots` row for one robot. record: the physics process's
+    sim_<n>_robot.json (None if it wasn't simulated); fr_by_col: [FR+, FR-] regulator totals
+    of each blueprint joint, from development."""
+    row = {'gen': gen, 'sim_num': sim_num, 'status': status, 'fitness': fitness}
+    if record is None:
+        return row
+    row['status'] = record.get('status', status)
+    if 'body_sizes' in record:
+        row['n_bodies'] = len(record['body_sizes'])
+        row['body_sizes'] = json.dumps(record['body_sizes'])
+    if 'joints' in record:
+        joints = record['joints']
+        row['n_joints'] = len(joints)
+        row['joint_cols'] = json.dumps([j['col'] for j in joints])
+        if fr_by_col is not None:
+            row['joint_fr'] = json.dumps([fr_by_col[j['col']] if j['col'] < len(fr_by_col) else None
+                                          for j in joints])
+        row['joint_free'] = json.dumps([j['free'] for j in joints])
+        row['joint_limits'] = json.dumps([j['limits'] for j in joints])
+        row['joint_evolved_limits'] = json.dumps([j.get('evolved_limits') for j in joints])
+        row['n_muscles'] = sum(1 for j in joints if j['muscle'])
+        row['muscle_present'] = json.dumps([j['muscle'] for j in joints])
+        row['muscle_strength'] = json.dumps([j['strength'] if j['muscle'] else None for j in joints])
+        row['tendon_strain'] = json.dumps([j.get('tendon_strain') for j in joints])
+    if 'network' in record:
+        net = record['network']
+        row['n_sensors'] = len(net['s'])
+        row['n_neurons'] = net['n']
+        row['n_wires'] = len(net['edges'])
+        row['n_working_neurons'] = record.get('n_working_neurons')
+        row['network'] = json.dumps(net)
+    return row
 
 
 def grab_sim_selection_data(db, gen):
@@ -459,22 +556,40 @@ def run_one(sim_num, seeds, all_genomes, gen, build_er, repro_er, io_file, db, g
                   genome_to_build,
                   agent_seed)
     if any([i == [] for i in frame_selection]):
-        return write_to_sql_table(db, gen, abort_data)
+        return write_to_sql_table(db, gen, abort_data, robot_row(gen, sim_num, 0, 'aborted'))
     ann_selection = develop.select_ann_parts(parts_developed,
                                              frame_selection)
     if any([i == [] for i in ann_selection]):
-        return write_to_sql_table(db, gen, abort_data)
+        return write_to_sql_table(db, gen, abort_data, robot_row(gen, sim_num, 0, 'aborted'))
     blueprints = blueprint.all_parts_to_send(parts_developed,
                                              frame_selection,
                                              ann_selection)
+    record = None
     if random_fitness is not None:
         # NEW (2026-11-08): random-fitness run -- no physics, pre-drawn fitness
         fitness = float(random_fitness[sim_num])
+        robot = robot_row(gen, sim_num, fitness, 'not_simulated')
     else:
         export.export_all(blueprints[0], blueprints[1], blueprints[2],
                           blueprints[3], blueprints[4], blueprints[5],
                           blueprints[6], sim_num, io_file)
+        # NEW (2026-12-28): the physics process describes the built robot in sim_<n>_robot.json;
+        # remove a stale one from an earlier generation first
+        record_file = os.path.join(io_file, 'sim_{}_robot.json'.format(sim_num))
+        if os.path.isfile(record_file):
+            os.remove(record_file)
         fitness = simulate.run_simulation(io_file, sim_num, grav=grav, seed=agent_seed)
+        try:
+            with open(record_file) as fr:
+                record = json.load(fr)
+        except (OSError, ValueError):
+            record = None
+        # each blueprint joint's JR_FR+/JR_FR- totals (blueprint joint k = frame_selection[1][k])
+        joint_list = [i for i in parts_developed if i.__class__ == subpart.JointPart]
+        fr_by_col = [[round(float(v), 4) for v in joint_list[part.joint].reg_free_rigid]
+                     for part in frame_selection[1]]
+        robot = (robot_row(gen, sim_num, fitness, 'ok', record, fr_by_col) if record is not None
+                 else robot_row(gen, sim_num, fitness, 'no_record'))
     data = (sim_num,
             parent,
             fitness,
@@ -483,13 +598,13 @@ def run_one(sim_num, seeds, all_genomes, gen, build_er, repro_er, io_file, db, g
             genome,
             genome_to_build,
             agent_seed)
-    return write_to_sql_table(db, gen, data)
+    return write_to_sql_table(db, gen, data, robot)
 
 
 def run_generations(reproduction_error_rate, build_error_rate,
                     pop_num, grav=-9.81, generations=100, agents=60,
                     initial_genomes=None, evo_seed=42, db_path=None,
-                    random_fitness_seed=None, run_dir=None):
+                    random_fitness_seed=None, run_dir=None, resume=False):
     """Evolve one population for `generations` generations; returns the database path.
 
     NEW (2026-11-08) keyword arguments. All are optional and their defaults give
@@ -505,22 +620,44 @@ def run_generations(reproduction_error_rate, build_error_rate,
           draw for every robot in every generation. Robots that fail to develop
           still get 0. The draws are made here, in the parent process, so they
           don't depend on which robots develop or on worker scheduling.
-      run_dir: if given, the final PRNG state is pickled there.
+      run_dir: if given, the final PRNG state is pickled there, and (NEW
+          2026-12-27) the run's blueprint files go to its own run_dir/io/ folder
+          instead of the shared ../io/ folder, so concurrent runs with the same
+          population size, error rates and gravity can't overwrite each other's
+          robots (entry 44). Results are unchanged (the files are temporary).
+      resume: NEW (2026-12-27). If True and db_path holds a database with at
+          least one complete generation, evolution continues after its last
+          complete generation L instead of starting over (see _resume_state);
+          rows of a partial generation L+1 are deleted first. The result is
+          identical to an uninterrupted run.
     """
     main_prng = RandomState(evo_seed)
     fitness_prng = (RandomState(random_fitness_seed)
                     if random_fitness_seed is not None else None)
-
-    db_name = make_sql_db(pop_num,
-                          reproduction_error_rate,
-                          build_error_rate,
-                          generations,
-                          grav,
-                          db_path=db_path)
+    start = 0
+    resumed = None
+    if resume and db_path is not None and os.path.isfile(db_path):
+        if initial_genomes is None:
+            raise ValueError('resume needs initial_genomes')
+        resumed = _resume_state(db_path, evo_seed, len(initial_genomes),
+                                reproduction_error_rate, random_fitness_seed, generations)
+    if resumed is not None:
+        start, main_prng, fitness_prng, initial_genomes = resumed
+        db_name = db_path
+        print("{}: resuming after generation {}".format(os.path.basename(db_path), start - 1))
+    else:
+        db_name = make_sql_db(pop_num,
+                              reproduction_error_rate,
+                              build_error_rate,
+                              generations,
+                              grav,
+                              db_path=db_path)
+    io_dir = os.path.join(run_dir, 'io') + '/' if run_dir is not None else '../io/'   # NEW (2026-12-27)
     io_file = ''.join((make_io_file(pop_num,
                                     reproduction_error_rate,
                                     build_error_rate,
-                                    grav),
+                                    grav,
+                                    io_dir=io_dir),
                        '/'))
     if initial_genomes is None:
         initial_genomes = list()
@@ -531,8 +668,8 @@ def run_generations(reproduction_error_rate, build_error_rate,
     else:
         initial_genomes = list(initial_genomes)
         agents = len(initial_genomes)
-    for generation in tqdm(range(generations), desc=os.path.basename(db_name),
-                           leave=False):
+    for generation in tqdm(range(start, generations), desc=os.path.basename(db_name),
+                           leave=False, initial=start, total=generations):
         agent_prng_seeds = main_prng.randint(0, 1000000, agents+1)
         random_fitness = (fitness_prng.random_sample(agents).tolist()
                           if fitness_prng is not None else None)
@@ -769,7 +906,31 @@ def _config_matches(path, config):
         return False
     # round-trip through JSON so tuples/floats compare the way they are stored
     new = json.loads(json.dumps(config))
+    # NEW (2026-12-13): a switch added after an experiment was created is
+    # missing from its config.json; treat it as its legacy (no-change) value so
+    # the experiment still resumes.
+    for section, legacy in LEGACY_SWITCH_VALUES.items():
+        if isinstance(old.get(section), dict):
+            for key, value in legacy.items():
+                old[section].setdefault(key, value)
+    # NEW (2026-12-14): PART_WIRE_DIRECTION only matters when PART_WIRES is on
+    for cfg in (old, new):
+        sw = cfg.get('switches')
+        if isinstance(sw, dict) and str(sw.get('PART_WIRES', '0')) == '0':
+            sw.pop('PART_WIRE_DIRECTION', None)
     return all(old.get(k) == new.get(k) for k in CONFIG_MATCH_KEYS)
+
+
+# NEW (2026-12-13): legacy values of switches added after 2026-12-08 (see _config_matches)
+LEGACY_SWITCH_VALUES = {
+    'switches': {'OUTPUT_MAP': 'pi', 'RECIPROCAL_WIRING': '0', 'FITNESS_POINT': 'base',
+                 'HILL_VMAX': '6.0', 'MUSCLE_STRENGTH_SCALE': '8.0', 'MUSCLED_FREE_JOINTS': '0',
+                 'WIRING_MODE': 'rotation', 'PART_WIRES': '0', 'BUILT_ONLY_WIRING': '0',
+                 'PART_WIRE_DIRECTION': 'alternate', 'TENDON': '0', 'JOINT_GAP_FRACTION': '0.12',
+                 'FREE_RIGID_RULE': 'sign', 'FR_RIGID_THRESHOLD': '0.5', 'FR_PSEUDOCOUNT': '1.0',
+                 'TENDON_STRAIN_MIN': '0.05', 'TENDON_STRAIN_MAX': '0.8', 'TENDON_STRAIN_MODE': 'fixed'},
+    'development_constants': {'WIRE_OVERPRODUCTION': 1},
+}
 
 
 def make_experiment_dir(name, data_dir=EXPERIMENTS_DIR, config=None):
@@ -839,6 +1000,7 @@ def prepare_experiment(master_seed, runs, grav, generations, agents=60,
         'switches': {k: os.environ.get(k) for k in EXPERIMENT_SWITCHES},
         'development_constants': {
             'TROPHIC_WIRING': develop.TROPHIC_WIRING,
+            'WIRE_OVERPRODUCTION': getattr(develop, 'WIRE_OVERPRODUCTION', 1),  # NEW (2026-12-13)
             'MUSCLED_FREE_JOINTS': getattr(subpart, 'MUSCLED_FREE_JOINTS', None),
             'STRENGTH_MIN': getattr(subpart, 'STRENGTH_MIN', None),
             'STRENGTH_MAX': getattr(subpart, 'STRENGTH_MAX', None),
@@ -874,12 +1036,93 @@ def load_initial_genomes(genomes_db, run_name):
     return [(int(i), g) for i, g in rows]
 
 
-def evolve_run(exp_dir, config, run, export_all_generations=False):
+def complete_generations(db, agents):
+    """NEW (2026-12-27): the generations of a run database that hold all `agents`
+    robots, in order from 0 (stops at the first incomplete one)."""
+    conn = sqlite3.connect(db)
+    done = []
+    for g in range(100000):
+        try:
+            n = conn.execute('SELECT count(*) FROM gen{}'.format(g)).fetchone()[0]
+        except sqlite3.OperationalError:
+            break
+        if n < agents:
+            break
+        done.append(g)
+    conn.close()
+    return done
+
+
+def _rebuild_after(db, evo_seed, agents, last, repro_er, random_fitness_seed=None):
+    """NEW (2026-12-27): the run's state after generation `last`, rebuilt exactly as
+    run_generations reaches it: its own stream RandomState(evo_seed) advanced by the
+    last+1 per-generation seed draws (and the random-fitness stream by last+1 draws),
+    and the next population selected from generation `last`'s stored fitnesses and
+    germline genomes with that generation's selection seed (its last seed draw).
+    Returns (main_prng, fitness_prng, genomes for generation last+1)."""
+    main_prng = RandomState(evo_seed)
+    fitness_prng = RandomState(random_fitness_seed) if random_fitness_seed is not None else None
+    seeds = None
+    for _ in range(last + 1):
+        seeds = main_prng.randint(0, 1000000, agents + 1)
+        if fitness_prng is not None:
+            fitness_prng.random_sample(agents)
+    fit_data, selection_genomes = grab_sim_selection_data(db, last)
+    genomes = selection.next_generation(selection_genomes, fit_data, repro_er, seeds[-1])
+    return main_prng, fitness_prng, genomes
+
+
+def _germlines(db, gen):
+    conn = sqlite3.connect(db)
+    rows = conn.execute('SELECT germline_genes FROM gen{}'.format(gen)).fetchall()
+    conn.close()
+    return sorted(r[0] for r in rows)
+
+
+def _resume_state(db, evo_seed, agents, repro_er, random_fitness_seed, generations):
+    """NEW (2026-12-27): (start generation, main_prng, fitness_prng, genomes) to
+    continue an interrupted run from its database, or None if it can't be resumed
+    safely (no complete generation, or the stored generations don't match what this
+    code rebuilds, e.g. a database from different code or settings). Before
+    resuming it checks the last complete generation L: for L >= 1 the germlines
+    rebuilt from L-1 must equal the stored ones. Rows of any later, partial
+    generation are deleted."""
+    done = complete_generations(db, agents)
+    if not done:
+        return None
+    last = done[-1]
+    if last >= 1:
+        _, _, check = _rebuild_after(db, evo_seed, agents, last - 1, repro_er, random_fitness_seed)
+        if sorted(g[1] for g in check) != _germlines(db, last):
+            print("{}: stored generation {} doesn't match a rebuild; not resuming".format(
+                os.path.basename(db), last))
+            return None
+    conn = sqlite3.connect(db)
+    for g in range(last + 1, generations):
+        try:
+            conn.execute('DELETE FROM gen{}'.format(g))
+        except sqlite3.OperationalError:
+            pass
+    # NEW (2026-12-28): and the partial generation's `robots` rows (the table is created if missing,
+    # so a database from before 2026-12-28 gains it)
+    conn.execute(ROBOT_TABLE_SQL)
+    conn.execute('DELETE FROM robots WHERE gen > ?', (last,))
+    conn.commit()
+    conn.close()
+    main_prng, fitness_prng, genomes = _rebuild_after(db, evo_seed, agents, last, repro_er,
+                                                      random_fitness_seed)
+    return last + 1, main_prng, fitness_prng, genomes
+
+
+def evolve_run(exp_dir, config, run, export_all_generations=False, resume=True):
     """NEW (2026-11-09): evolves one run of one gravity condition, unless it is
     already finished. A run is finished when its prng_state.p exists (written at
     the end of run_generations); if only the CSV is missing it is re-exported.
-    A database left by an interrupted run is renamed *.incomplete-<time> and the
-    run starts again from generation 0."""
+    NEW (2026-12-27) resume=True (default): a database left by an interrupted run
+    is continued after its last complete generation (identical to an uninterrupted
+    run; see _resume_state). It is renamed *.incomplete-<time> and the run starts
+    again from generation 0 only if it can't be resumed, or with resume=False
+    (the old behaviour)."""
     run_dir = os.path.join(exp_dir, run['name'])
     db_path = os.path.join(run_dir, run['name'] + '.db')
     csv_kwargs = dict(out_dir=run_dir, last_generation_only=not export_all_generations,
@@ -889,7 +1132,13 @@ def evolve_run(exp_dir, config, run, export_all_generations=False):
             export_db_to_csv(db_path, **csv_kwargs)
         print("{} at gravity {}: already finished, skipping".format(run['name'], config['gravity']))
         return db_path
-    if os.path.isfile(db_path):
+    can_resume = False
+    if resume and os.path.isfile(db_path):
+        n_agents = len(load_initial_genomes(os.path.join(exp_dir, 'initial_genomes.db'), run['name']))
+        can_resume = _resume_state(db_path, run['evo_seed'], n_agents, config['reproduction_error_rate'],
+                                   run['fitness_seed'] if run['type'] == 'random' else None,
+                                   config['generations']) is not None
+    if os.path.isfile(db_path) and not can_resume:
         aside = db_path + '.incomplete-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
         os.rename(db_path, aside)
         print("{} at gravity {}: unfinished database moved to {}".format(
@@ -903,7 +1152,7 @@ def evolve_run(exp_dir, config, run, export_all_generations=False):
                                              run['name']),
         evo_seed=run['evo_seed'], db_path=db_path,
         random_fitness_seed=(run['fitness_seed'] if run['type'] == 'random' else None),
-        run_dir=run_dir)
+        run_dir=run_dir, resume=can_resume)
     export_db_to_csv(db_file, **csv_kwargs)
     return db_file
 

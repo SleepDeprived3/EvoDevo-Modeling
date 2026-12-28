@@ -6,7 +6,7 @@ Moved from physics_engine_revised.py; see that file for the module layout.
 
 import math
 
-from sim_config import CONFIG
+from .AA_sim_config import CONFIG
 
 
 class ControllerMixin:

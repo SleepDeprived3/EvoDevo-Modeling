@@ -9,7 +9,7 @@ import numpy as np
 import math
 from collections import deque
 
-from sim_config import CONFIG
+from .AA_sim_config import CONFIG
 
 from .geometry import _unit
 from .ground import rolling_friction_for_radius, spinning_friction_for_radius
@@ -44,6 +44,11 @@ class BuilderMixin:
 
 
         # ----------- Overlaps -----------
+
+        # NEW (2026-12-14, BUILT_ONLY_WIRING): each joint's position in the blueprint, before any limb is pruned. The
+        # network's joint columns are numbered this way, so with BUILT_ONLY_WIRING a pruned joint no longer shifts the
+        # joints after it onto its column (legacy behaviour renumbers the kept joints 0..n-1).
+        blueprint_position_by_joint_id = {joint.id: index for index, joint in enumerate(joint_blueprints)}
 
         # overlap handling (initial use of _initial_body_overlaps)
         body_blueprints, joint_blueprints, sibling_report = (
@@ -86,6 +91,9 @@ class BuilderMixin:
         blueprint_joint_index_by_id = {joint.id: index for index, joint in enumerate(joint_blueprints)}
         if len(blueprint_joint_index_by_id) != len(joint_blueprints):
             raise ValueError("Joint blueprint IDs must be unique")
+        if CONFIG.wiring.built_only:
+            blueprint_joint_index_by_id = {joint.id: blueprint_position_by_joint_id[joint.id]
+                                           for joint in joint_blueprints}
         adjacency_list = {b.id: [] for b in body_blueprints}
 
         # if a base body is in the adjacency list, add the attached joint to the dict value list

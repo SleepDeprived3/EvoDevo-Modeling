@@ -8,7 +8,7 @@ import pybullet as p
 import numpy as np
 import math
 
-from sim_config import CONFIG
+from .AA_sim_config import CONFIG
 
 
 

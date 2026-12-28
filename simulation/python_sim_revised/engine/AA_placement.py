@@ -9,7 +9,7 @@ import numpy as np
 import math
 from collections import deque
 
-from sim_config import CONFIG
+from .AA_sim_config import CONFIG
 
 from .geometry import _fibonacci_dirs, _rotation_between
 
