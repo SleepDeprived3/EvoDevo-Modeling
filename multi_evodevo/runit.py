@@ -16,7 +16,6 @@ import cProfile
 import argparse
 import datetime
 import json
-import math
 import subprocess
 import tempfile
 
@@ -40,13 +39,15 @@ SIMULATOR = 'legacy C++ (Bullet 2.82, headless)'
 CONFIG_MATCH_KEYS = ('master_seed', 'runs', 'gravity', 'generations', 'agents',
                      'genome_length', 'reproduction_error_rate', 'build_error_rate',
                      'simulator')
+# parts of each developed robot, counted as in the PyBullet version's `robots` table
+PART_COLUMNS = ('n_bodies', 'n_sensors', 'n_neurons', 'n_wires')
+ROBOT_TABLE_SQL = ('CREATE TABLE IF NOT EXISTS robots (gen INT, sim_num INT, status TEXT, fitness REAL, '
+                   + ', '.join(c + ' INT' for c in PART_COLUMNS) + ', PRIMARY KEY (gen, sim_num))')
 # columns of the motors-off replay CSVs
 REPLAY_COLUMNS = ('run', 'gravity', 'generation', 'sim_num', 'simulated', 'n_joints',
                   'n_motor_joints', 'recorded_fitness', 'motors_on', 'motors_off')
-# motors-off columns added to the final-generation CSVs: the first three are per robot,
-# the gravity_ ones describe the whole gravity condition (runs as data points), so they repeat on every row
-MOTOR_CSV_COLUMNS = ('motors_on', 'motors_off', 'difference', 'gravity_mean_difference',
-                     'gravity_ci95_low', 'gravity_ci95_high')
+# motors-off columns added to the final-generation CSVs
+MOTOR_CSV_COLUMNS = ('motors_on', 'motors_off')
 
 
 def do_cprofile(func):
@@ -158,16 +159,34 @@ def make_sql_db(population, reproduction_cond,
         buidling_error_rate REAL, germline_genes TEXT,
         somaline_genes TEXT, agent_seed INT)'''.format(i)
         c.execute(s)
+    c.execute(ROBOT_TABLE_SQL)
     conn.commit()
     conn.close()
     return the_file
 
 
-def write_to_sql_table(db, generation, data):
+def part_counts(blueprints):
+    # bodies, sensors, neurons and wires of a developed robot
+    # a wire is a non-zero connection in the finished network (parallel wires are one connection)
+    bodies, sensors, s2n, n2n, s2j, n2j = (blueprints[i] for i in (0, 2, 3, 4, 5, 6))
+    wires = sum(1 for matrix in (s2n, n2n, s2j, n2j) for row in matrix for w in row if w != 0)
+    return len(bodies), len(sensors), len(n2n), wires
+
+
+def write_robot_rows(c, rows):
+    # rows of (gen, sim_num, status, fitness, *part_counts)
+    c.execute(ROBOT_TABLE_SQL)
+    c.executemany('INSERT OR REPLACE INTO robots VALUES ({})'.format(
+        ', '.join('?' * (4 + len(PART_COLUMNS)))), rows)
+
+
+def write_to_sql_table(db, generation, data, status, counts=(None,) * len(PART_COLUMNS)):
+    # writes one robot to its generation's table and to the robots table
     conn = sqlite3.connect(db, timeout=60)
     c = conn.cursor()
     s = '''INSERT INTO gen{} VALUES (?, ?, ?, ?, ?, ?, ?, ?)'''.format(generation)
     c.execute(s, data)
+    write_robot_rows(c, [(generation, data[0], status, data[2], *counts)])
     conn.commit()
     conn.close()
 
@@ -363,11 +382,11 @@ def run_one(sim_num, seeds, all_genomes, gen, build_er, repro_er, io_file, db, g
                   genome_to_build,
                   agent_seed)
     if any([i == [] for i in frame_selection]):
-        return write_to_sql_table(db, gen, abort_data)
+        return write_to_sql_table(db, gen, abort_data, 'aborted')
     ann_selection = develop.select_ann_parts(parts_developed,
                                              frame_selection)
     if any([i == [] for i in ann_selection]):
-        return write_to_sql_table(db, gen, abort_data)
+        return write_to_sql_table(db, gen, abort_data, 'aborted')
     blueprints = blueprint.all_parts_to_send(parts_developed,
                                              frame_selection,
                                              ann_selection)
@@ -386,7 +405,8 @@ def run_one(sim_num, seeds, all_genomes, gen, build_er, repro_er, io_file, db, g
             genome,
             genome_to_build,
             agent_seed)
-    return write_to_sql_table(db, gen, data)
+    status = 'ok' if random_fitness is None else 'not_simulated'
+    return write_to_sql_table(db, gen, data, status, part_counts(blueprints))
 
 
 def run_generations(reproduction_error_rate, build_error_rate,
@@ -510,6 +530,14 @@ def export_db_to_csv(db_file, out_dir=None, last_generation_only=True,
 
         if rows:
             col_names = [description[0] for description in cursor.description]
+            # part counts from the robots table go at the end of each generation's rows
+            counts = {}
+            if table_name in gen_tables:
+                if 'robots' in other_tables:
+                    cursor.execute('SELECT sim_num, {} FROM robots WHERE gen = ?'.format(
+                        ', '.join(PART_COLUMNS)), (int(table_name[3:]),))
+                    counts = {row['sim_num']: dict(row) for row in cursor.fetchall()}
+                col_names += PART_COLUMNS
             prefix = {}
             if extra_columns is not None:
                 prefix = dict(extra_columns)
@@ -522,6 +550,7 @@ def export_db_to_csv(db_file, out_dir=None, last_generation_only=True,
                 for row in rows:
                     out = dict(prefix)
                     out.update(dict(row))
+                    out.update(counts.get(out.get('sim_num'), {}))
                     writer.writerow(out)
             print(f"Exported {table_name} -> {csv_file}")
             written.append(csv_file)
@@ -718,11 +747,47 @@ def _resume_state(db, evo_seed, agents, repro_er, random_fitness_seed, generatio
             conn.execute('DELETE FROM gen{}'.format(g))
         except sqlite3.OperationalError:
             pass
+    conn.execute(ROBOT_TABLE_SQL)
+    conn.execute('DELETE FROM robots WHERE gen > ?', (last,))
     conn.commit()
     conn.close()
     main_prng, fitness_prng, genomes = _rebuild_after(db, evo_seed, agents, last, repro_er,
                                                       random_fitness_seed)
     return last + 1, main_prng, fitness_prng, genomes
+
+
+def develop_and_count(robot):
+    # (sim_num, part counts) of a stored robot, rebuilt from its somaline genome; None if it fails to develop
+    sim_num, genome = robot
+    proto_parts, _ = initiate.setup_agent(genome, 0, RandomState(0))
+    parts_developed = develop.update_cycles(proto_parts)
+    frame_selection = develop.select_frame_parts(parts_developed)
+    if any([i == [] for i in frame_selection]):
+        return sim_num, None
+    ann_selection = develop.select_ann_parts(parts_developed, frame_selection)
+    if any([i == [] for i in ann_selection]):
+        return sim_num, None
+    return sim_num, part_counts(blueprint.all_parts_to_send(parts_developed, frame_selection,
+                                                            ann_selection))
+
+
+def fill_part_counts(db, gen, run_type):
+    # adds a generation's missing robots rows (databases made before the robots table); True if any were added
+    conn = sqlite3.connect(db, timeout=60)
+    conn.execute(ROBOT_TABLE_SQL)
+    stored = conn.execute('SELECT sim_num, fitness, somaline_genes FROM gen{0} WHERE sim_num NOT IN '
+                          '(SELECT sim_num FROM robots WHERE gen = {0})'.format(gen)).fetchall()
+    if stored:
+        print("  counting the parts of generation {}'s robots".format(gen))
+        with mp.Pool(mp.cpu_count()) as pool:
+            counts = dict(pool.map(develop_and_count, [(n, genome) for n, _, genome in stored]))
+        built = 'ok' if run_type == 'evolved' else 'not_simulated'
+        write_robot_rows(conn, [(gen, n, built, fitness, *counts[n]) if counts[n] else
+                                (gen, n, 'aborted', fitness, *(None,) * len(PART_COLUMNS))
+                                for n, fitness, _ in stored])
+    conn.commit()
+    conn.close()
+    return bool(stored)
 
 
 def evolve_run(exp_dir, config, run, export_all_generations=False, resume=True):
@@ -732,9 +797,10 @@ def evolve_run(exp_dir, config, run, export_all_generations=False, resume=True):
     csv_kwargs = dict(out_dir=run_dir, last_generation_only=not export_all_generations,
                       extra_columns=_csv_metadata(config, run))
     if os.path.isfile(os.path.join(run_dir, 'prng_state.p')) and os.path.isfile(db_path):
-        if not any(f.endswith('.csv') for f in os.listdir(run_dir)):
-            export_db_to_csv(db_path, **csv_kwargs)
         print("{} at gravity {}: already finished, skipping".format(run['name'], config['gravity']))
+        added = fill_part_counts(db_path, config['generations'] - 1, run['type'])
+        if added or not any(f.endswith('.csv') for f in os.listdir(run_dir)):
+            export_db_to_csv(db_path, **csv_kwargs)
         return db_path
     can_resume = False
     if resume and os.path.isfile(db_path):
@@ -806,12 +872,14 @@ def export_experiment_csvs(experiment_dir, all_generations=True):
         export_db_to_csv(db_file, out_dir=run_dir,
                          last_generation_only=not all_generations,
                          extra_columns=_csv_metadata(config, run))
-    # the export rewrites the final-generation CSVs, so put the motors-off columns back
+    _restore_motor_columns(experiment_dir, config)
+
+
+def _restore_motor_columns(experiment_dir, config):
+    # an export rewrites the final-generation CSVs, so put any saved motors-off columns back
     summary_csv = os.path.join(experiment_dir, 'motors_off', 'summary.csv')
     if os.path.isfile(summary_csv):
-        with open(summary_csv, newline='') as fr:
-            summary = [dict(row, difference=float(row['difference'])) for row in csv.DictReader(fr)]
-        _add_motor_columns(experiment_dir, config, summary)
+        _add_motor_columns(experiment_dir, config)
 
 
 def replay_robot(robot, io_file, grav):
@@ -858,7 +926,6 @@ def _summarise_replay(run_name, gravity, rows):
             'recorded_mean': recorded.mean() if n else 0.0,
             'motors_on_mean': on.mean() if n else 0.0,
             'motors_off_mean': off.mean() if n else 0.0,
-            'difference': (off - on).mean() if n else 0.0,
             'robots_unchanged': int(np.isclose(on, off, rtol=1e-6).sum()),
             'robots_matching_record': int(np.isclose(on, recorded, rtol=1e-6).sum())}
 
@@ -896,28 +963,14 @@ def motors_off_replay(experiment_dirs):
                     _write_csv(run_csv, REPLAY_COLUMNS, rows)
                 summary.append(_summarise_replay(run['name'], gravity, rows))
             _write_csv(os.path.join(out_dir, 'summary.csv'), list(summary[0]), summary)
-            _add_motor_columns(exp_dir, config, summary)
+            _add_motor_columns(exp_dir, config)
             _print_replay(gravity, summary, out_dir)
 
 
-def _confidence_interval(diff):
-    # 95% t interval of the mean difference across runs; None with one run or without scipy
-    if len(diff) < 2:
-        return None
-    try:
-        from scipy import stats
-    except ImportError:
-        return None
-    half = stats.t.ppf(0.975, len(diff) - 1) * diff.std(ddof=1) / math.sqrt(len(diff))
-    return diff.mean() - half, diff.mean() + half
-
-
-def _add_motor_columns(exp_dir, config, summary):
+def _add_motor_columns(exp_dir, config):
     # adds MOTOR_CSV_COLUMNS to each run's final-generation CSV (replacing them if already there)
     # left blank for robots that were never simulated, including the whole random-fitness run
     last = config['generations'] - 1
-    diff = np.array([s['difference'] for s in summary])
-    low, high = _confidence_interval(diff) or ('', '')
     for run in config['run_plan']:
         gen_csv = os.path.join(exp_dir, run['name'], '{}_gen{}.csv'.format(run['name'], last))
         if not os.path.isfile(gen_csv):
@@ -934,31 +987,19 @@ def _add_motor_columns(exp_dir, config, summary):
         for row in rows:
             row.update(dict.fromkeys(MOTOR_CSV_COLUMNS, ''))
             if run['type'] == 'evolved':
-                row.update(gravity_mean_difference=diff.mean(), gravity_ci95_low=low,
-                           gravity_ci95_high=high)
                 robot = replayed[row['sim_num']]
                 if int(robot['simulated']):
-                    row.update(motors_on=robot['motors_on'], motors_off=robot['motors_off'],
-                               difference=float(robot['motors_off']) - float(robot['motors_on']))
+                    row.update(motors_on=robot['motors_on'], motors_off=robot['motors_off'])
         _write_csv(gen_csv, columns + list(MOTOR_CSV_COLUMNS), rows)
 
 
 def _print_replay(gravity, summary, out_dir):
-    # prints the comparison for one gravity, treating each run as one data point
+    # prints the comparison for one gravity
     total = {k: sum(s[k] for s in summary)
              for k in ('robots_simulated', 'robots_unchanged', 'robots_matching_record')}
-    diff = np.array([s['difference'] for s in summary])
     print("\nGravity {}: mean fitness {:.2f} with motors on, {:.2f} with motors off".format(
         gravity, np.mean([s['motors_on_mean'] for s in summary]),
         np.mean([s['motors_off_mean'] for s in summary])))
-    line = "  difference (off - on), averaged over {} run(s): {:.2f}".format(len(diff), diff.mean())
-    if len(diff) > 1:
-        interval = _confidence_interval(diff)
-        if interval is not None:
-            line += ", 95% CI {:.2f} to {:.2f}".format(*interval)
-        else:
-            line += " (SD {:.2f}; install scipy for a confidence interval)".format(diff.std(ddof=1))
-    print(line)
     print("  same score either way: {} of {} robots".format(
         total['robots_unchanged'], total['robots_simulated']))
     if total['robots_matching_record'] < total['robots_simulated']:
@@ -1014,6 +1055,10 @@ def main():
                 export_all_generations=args.export_all_generations)
     if not args.skip_motors_off:
         motors_off_replay(experiment_dirs)
+    else:
+        for exp_dir in experiment_dirs:
+            with open(os.path.join(exp_dir, 'config.json')) as fr:
+                _restore_motor_columns(exp_dir, json.load(fr))
     return 0
 
 

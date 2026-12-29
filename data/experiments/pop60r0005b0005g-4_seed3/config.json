@@ -1,7 +1,7 @@
 {
   "experiment": "pop60r0005b0005g-4_seed3",
-  "created": "2026-12-28T17:30:56",
-  "git_commit": "3cf106f1761a0c60a7405bd58412b9531e6f02e0",
+  "created": "2026-12-29T12:09:34",
+  "git_commit": "b0fa2344a4702e55ca11ee782d0a52f98e5119f5",
   "master_seed": 3,
   "runs": 10,
   "total_runs": 11,
