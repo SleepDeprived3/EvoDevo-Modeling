@@ -4,8 +4,10 @@ Based on the Bullet Physics RagdollDemo, modified with help of Josh Bongard's MO
 Author: Joshua Hathorne-Madell
 */
 #include "NoiseWorld.cpp"
+#ifndef HEADLESS
 #include "GlutStuff.h"
 #include "GLDebugDrawer.h"
+#endif
 #include "btBulletDynamicsCommon.h"
 
 
@@ -20,9 +22,15 @@ g++ -O0 -fno-inline -g -std=gnu++11 -I/home/josh/bullet-2.82-r2704/Demos/OpenGL/
 
 //GLDebugDrawer	gDebugDrawer;
 
+// Zeroes memory allocation to make runs repeatable
+static void* zeroedAlloc(size_t size) { return calloc(1, size); }
+static void zeroedFree(void* memblock) { free(memblock); }
+
 int main(int argc, char *argv[])
 
 {
+  btAlignedAllocSetCustom(zeroedAlloc, zeroedFree);
+
   // Initialize GLUT framework first (required for graphics initialization)
   // Safe even in headless mode as glutSwapBuffers is guarded by drawGraphics flag
   glutInit(&argc, argv);

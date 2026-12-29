@@ -1,3 +1,25 @@
+# Headless build (macOS / Linux) - current
+
+```bash
+python -m pip install numpy more-itertools tqdm     # if missing
+bash simulation/build_headless.sh                   # -> simulation/build/app
+python multi_evodevo/runit.py --runs 1 --generations 3 --gravity -10 --seed 1   # quick test
+caffeinate -i python multi_evodevo/runit.py         # full experiment
+```
+
+`runit.py` builds the simulator itself if `simulation/build/app` is missing; rebuild by hand
+after changing any C++ file. The build needs a C++ compiler (macOS: `xcode-select --install`)
+and, from `bullet-2.82-r2704/src`, only `LinearMath`, `BulletCollision`, `BulletDynamics` and
+the top-level headers. No OpenGL, GLUT, CMake, `bullet-build` or `more_libs`.
+
+The full experiment is 10 evolved runs plus 1 random-fitness run at gravity -4, -7, -10, -13
+and -16, written to `data/experiments/`. Rerun the same command to resume after stopping.
+`python multi_evodevo/runit.py --help` lists the options.
+
+---
+
+The rest of this file describes the older Windows graphics build.
+
 # EvoDevo C++ Application Build Guide
 
 ## Overview

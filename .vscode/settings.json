@@ -1,0 +1,5 @@
+{
+    "cmake.sourceDirectory": "/Users/jameshatch/Documents/GitHub/EVODEVO GITHUB/EvoDevo-Legacy/bullet-2.82-r2704",
+    "python-envs.defaultEnvManager": "ms-python.python:conda",
+    "python-envs.defaultPackageManager": "ms-python.python:conda"
+}

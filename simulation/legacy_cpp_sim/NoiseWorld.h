@@ -5,8 +5,12 @@ Author: Joshua Hathorne-Madell
 */
 #define CONSTRAINT_DEBUG_SIZE 0.2f
 
+#ifdef HEADLESS
+#include "HeadlessStubs.h"
+#else
 #include "GL_ShapeDrawer.h"
 #include "GlutDemoApplication.h"
+#endif
 //#include "LinearMath/btAlignedObjectArray.h"
 #include "btBulletCollisionCommon.h"
 #include "btBulletDynamicsCommon.h"
@@ -165,7 +169,7 @@ class NoiseWorld : public GlutDemoApplication
  public:
 	// ---Blueprint Variable---
 	int simulation_number;
-	char io_file[80];
+	char io_file[4096];  // was 80: too short for full paths
 	btScalar gravity_value = -9.81;
 	btAlignedObjectArray<BodyPart> bodys;
 	btAlignedObjectArray<JointPart> joints;

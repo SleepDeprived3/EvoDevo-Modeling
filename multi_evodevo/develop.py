@@ -3,8 +3,8 @@
 Author: Joshua Hawthorne-Madell
 """
 import itertools
-from more_itertools import peekable
 from collections import namedtuple
+from more_itertools import peekable
 
 from part import (Part, RegulatorPool)
 from subpart import (BodyPart, JointPart, NeuronPart, SensorPart, WirePart)

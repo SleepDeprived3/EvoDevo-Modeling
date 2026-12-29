@@ -17,10 +17,12 @@ Author: Joshua Hathorne-Madell
 using namespace std; 
 
 #include "btBulletDynamicsCommon.h"
+#ifndef HEADLESS
 #include "GlutStuff.h"
 #include "GL_ShapeDrawer.h"
-#include "LinearMath/btIDebugDraw.h"
 #include "GLDebugDrawer.h"
+#endif
+#include "LinearMath/btIDebugDraw.h"
 #include "NoiseWorld.h"
 
 #define COMMENTS false
@@ -429,7 +431,7 @@ void NoiseWorld::ParseCmdLine(char* swtxt)
     {
     if(swtxt[1] == 'f')
       {
-	strcpy(io_file, &(swtxt[2]));
+	snprintf(io_file, sizeof(io_file), "%s", &(swtxt[2]));
       }
     if(swtxt[1] == 'n')
       {  

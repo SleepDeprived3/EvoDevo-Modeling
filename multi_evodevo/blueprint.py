@@ -6,7 +6,6 @@ Author: Joshua Hawthorne-Madell
 import pprint as pp
 import itertools
 from collections import namedtuple
-from more_itertools import peekable
 from operator import itemgetter
 
 from part import Part

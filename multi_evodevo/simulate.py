@@ -3,14 +3,14 @@ and runs the Bullet Physics app to simulate a "life" of a robot.
 
 Author: Joshua Hawthorne-Madell
 """
+import math
 import os
-import time
 import subprocess
 from collections import namedtuple
 
-import pdb
-
-
+SIMULATION_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'simulation')
+SIM_FILE = os.path.join(SIMULATION_DIR, 'build', 'app')
+SIM_TIMEOUT = 300  # seconds
 SimulationData = namedtuple('SimulationData', ['fitness'])
 
 
@@ -24,47 +24,47 @@ def grab_data(data_file):
         # return fr.readline().strip('\n')
 
 
-def run_simulation(io_file, sim_num, test=False, grav=-9.81):
-    """Returns fitness after running the simulation.
+def ensure_built():
+    """Compiles the headless simulator if it hasn't been built yet."""
+    if not os.path.isfile(SIM_FILE):
+        subprocess.run(['bash', os.path.join(SIMULATION_DIR, 'build_headless.sh')],
+                       check=True)
 
+
+def run_simulation(io_file, sim_num, test=False, grav=-9.81):
+    """Returns fitness after running the simulation (always headless).
+
+    A robot whose simulation crashes, hangs or gives a non-finite distance gets
+    fitness 0 and a printed warning, so it can't stop a long experiment.
     """
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    # Updated path: compiled app is now in ../c++/build/app.exe on Windows
-    sim_file = os.path.join(base_dir, '../c++/build/app.exe')
-    
-    # Verify the executable exists
-    if not os.path.isfile(sim_file):
+    if not os.path.isfile(SIM_FILE):
         raise FileNotFoundError(
-            f"Compiled C++ application not found at: {sim_file}\n"
-            f"Please run: cd ../c++ && BUILD_ALL.bat"
-        )
-    
-    folder_switch = '-f' + io_file
-    sim_switch = '-n' + str(sim_num)
-    grav_switch = '-g' + str(grav)
+            "Simulator not found at {}. Build it with: "
+            "bash simulation/build_headless.sh".format(SIM_FILE))
     data_file = io_file + 'sim_' + str(sim_num) + '.dat'
     check_file = io_file + 'buffer_' + str(sim_num) + '.dat'
-    while not os.path.isfile(check_file):
-        time.sleep(0.1)
-    # Run in HEADLESS MODE (argc=3) to avoid GLUT graphics conflicts in multiprocessing
-    # The C++ code checks: if (argc == 3) { drawGraphics = false; ... run headless physics only }
-    if not test:
-        subprocess.call([sim_file, folder_switch, sim_switch, grav_switch])
-    else:
-        # Test mode with headless flag (would need C++ support for this)
-        subprocess.call([sim_file, folder_switch, sim_switch, grav_switch])
-    while not os.path.isfile(data_file):
-        time.sleep(0.1)
-    # fitness = float(grab_data(data_file))
-    data = grab_data(data_file)
-    fitness = float(data.fitness)
-    # if fitness > 1000:
-    #     print sim_num, fitness, fitness > 1000
-    #     print x_pos, z_pos
-    #     pdb.set_trace()
-    # print "got fitness from " + str(sim_num)
-    os.remove(check_file)
-    os.remove(data_file)
-    # print "removed junk from " + str(sim_num)
-    # return simulation_data.fitness
+    # a result left by an interrupted run must not be read as this robot's
+    if os.path.isfile(data_file):
+        os.remove(data_file)
+    # exactly three switches = headless in main.cpp
+    command = [SIM_FILE, '-f' + io_file, '-n' + str(sim_num), '-g' + str(grav)]
+    problem = None
+    try:
+        code = subprocess.run(command, timeout=SIM_TIMEOUT).returncode
+        if code < 0:
+            problem = 'crashed (signal {})'.format(-code)
+        elif code > 0 or not os.path.isfile(data_file):
+            raise RuntimeError('Simulator failed (exit code {}): {}'.format(code, command))
+    except subprocess.TimeoutExpired:
+        problem = 'timed out'
+    fitness = 0.0
+    if problem is None:
+        fitness = float(grab_data(data_file).fitness)
+        if not math.isfinite(fitness):
+            problem, fitness = 'gave a non-finite distance', 0.0
+    if problem is not None:
+        print('WARNING: robot {} in {} {}; fitness set to 0'.format(sim_num, io_file, problem))
+    for f in (check_file, data_file):
+        if os.path.isfile(f):
+            os.remove(f)
     return fitness
