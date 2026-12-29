@@ -43,6 +43,10 @@ CONFIG_MATCH_KEYS = ('master_seed', 'runs', 'gravity', 'generations', 'agents',
 # columns of the motors-off replay CSVs
 REPLAY_COLUMNS = ('run', 'gravity', 'generation', 'sim_num', 'simulated', 'n_joints',
                   'n_motor_joints', 'recorded_fitness', 'motors_on', 'motors_off')
+# motors-off columns added to the final-generation CSVs: the first three are per robot,
+# the gravity_ ones describe the whole gravity condition (runs as data points), so they repeat on every row
+MOTOR_CSV_COLUMNS = ('motors_on', 'motors_off', 'difference', 'gravity_mean_difference',
+                     'gravity_ci95_low', 'gravity_ci95_high')
 
 
 def do_cprofile(func):
@@ -802,6 +806,12 @@ def export_experiment_csvs(experiment_dir, all_generations=True):
         export_db_to_csv(db_file, out_dir=run_dir,
                          last_generation_only=not all_generations,
                          extra_columns=_csv_metadata(config, run))
+    # the export rewrites the final-generation CSVs, so put the motors-off columns back
+    summary_csv = os.path.join(experiment_dir, 'motors_off', 'summary.csv')
+    if os.path.isfile(summary_csv):
+        with open(summary_csv, newline='') as fr:
+            summary = [dict(row, difference=float(row['difference'])) for row in csv.DictReader(fr)]
+        _add_motor_columns(experiment_dir, config, summary)
 
 
 def replay_robot(robot, io_file, grav):
@@ -886,7 +896,51 @@ def motors_off_replay(experiment_dirs):
                     _write_csv(run_csv, REPLAY_COLUMNS, rows)
                 summary.append(_summarise_replay(run['name'], gravity, rows))
             _write_csv(os.path.join(out_dir, 'summary.csv'), list(summary[0]), summary)
+            _add_motor_columns(exp_dir, config, summary)
             _print_replay(gravity, summary, out_dir)
+
+
+def _confidence_interval(diff):
+    # 95% t interval of the mean difference across runs; None with one run or without scipy
+    if len(diff) < 2:
+        return None
+    try:
+        from scipy import stats
+    except ImportError:
+        return None
+    half = stats.t.ppf(0.975, len(diff) - 1) * diff.std(ddof=1) / math.sqrt(len(diff))
+    return diff.mean() - half, diff.mean() + half
+
+
+def _add_motor_columns(exp_dir, config, summary):
+    # adds MOTOR_CSV_COLUMNS to each run's final-generation CSV (replacing them if already there)
+    # left blank for robots that were never simulated, including the whole random-fitness run
+    last = config['generations'] - 1
+    diff = np.array([s['difference'] for s in summary])
+    low, high = _confidence_interval(diff) or ('', '')
+    for run in config['run_plan']:
+        gen_csv = os.path.join(exp_dir, run['name'], '{}_gen{}.csv'.format(run['name'], last))
+        if not os.path.isfile(gen_csv):
+            print("  missing, motors-off columns not added:", gen_csv)
+            continue
+        replayed = {}
+        if run['type'] == 'evolved':
+            with open(os.path.join(exp_dir, 'motors_off', run['name'] + '.csv'), newline='') as fr:
+                replayed = {row['sim_num']: row for row in csv.DictReader(fr)}
+        with open(gen_csv, newline='') as fr:
+            reader = csv.DictReader(fr)
+            columns = [c for c in reader.fieldnames if c not in MOTOR_CSV_COLUMNS]
+            rows = [{c: row[c] for c in columns} for row in reader]
+        for row in rows:
+            row.update(dict.fromkeys(MOTOR_CSV_COLUMNS, ''))
+            if run['type'] == 'evolved':
+                row.update(gravity_mean_difference=diff.mean(), gravity_ci95_low=low,
+                           gravity_ci95_high=high)
+                robot = replayed[row['sim_num']]
+                if int(robot['simulated']):
+                    row.update(motors_on=robot['motors_on'], motors_off=robot['motors_off'],
+                               difference=float(robot['motors_off']) - float(robot['motors_on']))
+        _write_csv(gen_csv, columns + list(MOTOR_CSV_COLUMNS), rows)
 
 
 def _print_replay(gravity, summary, out_dir):
@@ -899,11 +953,10 @@ def _print_replay(gravity, summary, out_dir):
         np.mean([s['motors_off_mean'] for s in summary])))
     line = "  difference (off - on), averaged over {} run(s): {:.2f}".format(len(diff), diff.mean())
     if len(diff) > 1:
-        try:
-            from scipy import stats
-            half = stats.t.ppf(0.975, len(diff) - 1) * diff.std(ddof=1) / math.sqrt(len(diff))
-            line += ", 95% CI {:.2f} to {:.2f}".format(diff.mean() - half, diff.mean() + half)
-        except ImportError:
+        interval = _confidence_interval(diff)
+        if interval is not None:
+            line += ", 95% CI {:.2f} to {:.2f}".format(*interval)
+        else:
             line += " (SD {:.2f}; install scipy for a confidence interval)".format(diff.std(ddof=1))
     print(line)
     print("  same score either way: {} of {} robots".format(
