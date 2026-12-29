@@ -1,0 +1,107 @@
+{
+  "experiment": "pop60r0005b0005g-4_seed3",
+  "created": "2026-12-28T17:30:56",
+  "git_commit": "3cf106f1761a0c60a7405bd58412b9531e6f02e0",
+  "master_seed": 3,
+  "runs": 10,
+  "total_runs": 11,
+  "gravity": -4,
+  "generations": 150,
+  "agents": 60,
+  "genome_length": 18000,
+  "reproduction_error_rate": 0.0005,
+  "build_error_rate": 0.0005,
+  "random_run": "final run: robots are developed but not simulated; viable robots get fitness ~ U[0,1) from fitness_seed, robots that fail to develop get 0",
+  "csv_export": "final generation only",
+  "simulator": "legacy C++ (Bullet 2.82, headless)",
+  "run_plan": [
+    {
+      "name": "run_01",
+      "type": "evolved",
+      "run_key": 1,
+      "genome_seed": 1645421708,
+      "evo_seed": 4294262074,
+      "fitness_seed": 3363538554
+    },
+    {
+      "name": "run_02",
+      "type": "evolved",
+      "run_key": 2,
+      "genome_seed": 3451799802,
+      "evo_seed": 283124244,
+      "fitness_seed": 1221903086
+    },
+    {
+      "name": "run_03",
+      "type": "evolved",
+      "run_key": 3,
+      "genome_seed": 118549108,
+      "evo_seed": 3971833678,
+      "fitness_seed": 3960642921
+    },
+    {
+      "name": "run_04",
+      "type": "evolved",
+      "run_key": 4,
+      "genome_seed": 2942680743,
+      "evo_seed": 246442485,
+      "fitness_seed": 2640525509
+    },
+    {
+      "name": "run_05",
+      "type": "evolved",
+      "run_key": 5,
+      "genome_seed": 523213049,
+      "evo_seed": 4084945077,
+      "fitness_seed": 4184943187
+    },
+    {
+      "name": "run_06",
+      "type": "evolved",
+      "run_key": 6,
+      "genome_seed": 2426322228,
+      "evo_seed": 2281320379,
+      "fitness_seed": 4173793126
+    },
+    {
+      "name": "run_07",
+      "type": "evolved",
+      "run_key": 7,
+      "genome_seed": 957805864,
+      "evo_seed": 1543602239,
+      "fitness_seed": 852575466
+    },
+    {
+      "name": "run_08",
+      "type": "evolved",
+      "run_key": 8,
+      "genome_seed": 3907547549,
+      "evo_seed": 3737893442,
+      "fitness_seed": 4269270323
+    },
+    {
+      "name": "run_09",
+      "type": "evolved",
+      "run_key": 9,
+      "genome_seed": 753409714,
+      "evo_seed": 741963747,
+      "fitness_seed": 678408790
+    },
+    {
+      "name": "run_10",
+      "type": "evolved",
+      "run_key": 10,
+      "genome_seed": 527577828,
+      "evo_seed": 3683839654,
+      "fitness_seed": 3704533633
+    },
+    {
+      "name": "run_11_random",
+      "type": "random",
+      "run_key": 0,
+      "genome_seed": 819382448,
+      "evo_seed": 3364253229,
+      "fitness_seed": 3106772467
+    }
+  ]
+}
