@@ -4,6 +4,7 @@ experimental run with data collection.
 Author: Joshua Hawthorne-Madell
 """
 
+import argparse
 import os
 import multiprocessing as mp
 from functools import partial
@@ -16,11 +17,11 @@ from numpy.random import RandomState
 import cProfile
 from tqdm import tqdm
 # NEW (2026-11-08): used by the multi-run experiment driver below
-import sys
 import json
 import math
 import datetime
 import subprocess
+import tempfile
 import numpy as np
 
 # NEW (2026-11-08): default configuration for every run = the latest experiment's
@@ -51,39 +52,38 @@ EXPERIMENT_SWITCHES = {
     # runner (simulation/python_sim/python/experiments/main.py)
     'WIRE_WEIGHT_SCALE': str(4 / (math.pi / 2)),
     'FITNESS_MODE': 'total',
-    # NEW (2026-12-14): scored point (sim_config FitnessConfig.point; 'base' = legacy, 'com' = centre of mass)
-    'FITNESS_POINT': 'base',
+    'FITNESS_POINT': 'com',     # fitness uses center of mass
     # NEW (2026-12-14): muscle speed scale (Hill curve end, servo maxVelocity, excitation saturation; 6 = legacy)
     # and muscle strength multiplier (8 = legacy)
-    'HILL_VMAX': '6.0',
-    'MUSCLE_STRENGTH_SCALE': '8.0',
+    'HILL_VMAX': '12.0',
+    'MUSCLE_STRENGTH_SCALE': '16.0',
     # NEW (2026-12-13): network output -> joint target map (sim_config MuscleConfig.output_map; 'pi' = legacy,
     # 'range' = rest at the joint minimum (2026-12-14), 'range_mid' = entry 35's mid-range rest)
     'OUTPUT_MAP': 'pi',
     # development (multi_evodevo/develop.py)
     'TROPHIC_WIRING': '1',
     # NEW (2026-12-14): every free joint muscled (sim_config DevelopmentConfig; '0' = the motor gene decides, as before)
-    'MUSCLED_FREE_JOINTS': '0',
+    'MUSCLED_FREE_JOINTS': '1',
     # NEW (2026-12-14): wiring rules (sim_config WiringConfig): wire choice by 'rotation' (legacy) or 'affinity'
     # (chemoaffinity), wires brought by each sensor and neuron, and dealing only to parts that will be built
-    'WIRING_MODE': 'rotation',
-    'PART_WIRES': '0',
+    'WIRING_MODE': 'affinity',  # wiring is chemical affinity
+    'PART_WIRES': '1',      # sensors/neurons spawn with their own wires
     # NEW (2026-12-14, entry 38): neuron part-wire direction ('gene' default; 'alternate' = entry 37) and
     # BUILT_ONLY_WIRING on by default (it fixes the pruned-limb network mapping; '0' = legacy)
     'PART_WIRE_DIRECTION': 'gene',
     # NEW (2026-12-21): series-elastic tendon (sim_config MuscleConfig.tendon; '0' = servo, legacy)
-    'TENDON': '0',
+    'TENDON': '1',          # elastic tendons
     # NEW (2026-12-21): pivot-to-child surface gap as a fraction of the smaller radius (sim_config PlacementConfig)
     'JOINT_GAP_FRACTION': '0.12',
     # NEW (2026-12-27): free/rigid rule (sim_config DevelopmentConfig; 'sign' = legacy, 'threshold' = no FR regulators
     # gives a free joint, enough FR- a rigid one) and its parameters, and per-joint tendon strain from the genome
     # (sim_config MuscleConfig.tendon_strain_mode; 'fixed' = legacy, every tendon uses TENDON_STRAIN)
-    'FREE_RIGID_RULE': 'sign',
+    'FREE_RIGID_RULE': 'threshold',
     'FR_RIGID_THRESHOLD': '0.5',
     'FR_PSEUDOCOUNT': '1.0',
     'TENDON_STRAIN_MIN': '0.05',
     'TENDON_STRAIN_MAX': '0.8',
-    'TENDON_STRAIN_MODE': 'fixed',
+    'TENDON_STRAIN_MODE': 'gene',
     'BUILT_ONLY_WIRING': '1',
     # NEW (2026-12-13): reciprocal neuron-to-neuron wiring (sim_config WiringConfig.reciprocal; '0' = legacy)
     'RECIPROCAL_WIRING': '0',
@@ -731,7 +731,8 @@ def run_generation_graphic(grav, somaline, agent_id, total_agents, agent_seed=No
     io_file = ''.join((make_io_file(total_agents,
                                     0, # 0 reproduction error
                                     0, # 0 build error
-                                    grav),
+                                    grav,
+                                    io_dir=os.path.join(REPO_DIR, 'io') + '/'),
                        '/'))        
     
     agent_prng = RandomState(agent_prng_seed)
@@ -846,18 +847,20 @@ def export_db_to_csv(db_file, out_dir=None, last_generation_only=False,
 # The same master seed under another gravity value gives the same genomes and
 # seeds for each run number (a paired design).
 #
-# Folder layout (../data/experiments/<experiment name>/):
+# Folder layout (data/experiments/<experiment name>/):
 #   config.json             all settings, switches and per-run seeds
 #   initial_genomes.db      one table per run
 #   run_01/ ... run_NN/     run_XX.db, run_XX_gen<last>.csv, prng_state.p
 #   run_<NN+1>_random/      the random-fitness run, same contents
 # By default only the final generation is exported to CSV. To export every
-# generation later: `python runit.py export-all <experiment folder>`
+# generation later: `python AArunit.py export-all <experiment folder>`
 # (or export_experiment_csvs()).
 # ---------------------------------------------------------------------------
 RANDOM_RUN_KEY = 0
 GENOME_LENGTH = 18000
-EXPERIMENTS_DIR = '../data/experiments/'
+# inside this repository, whatever folder AArunit.py is started from (as in the legacy runit.py)
+REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EXPERIMENTS_DIR = os.path.join(REPO_DIR, 'data', 'experiments')
 
 
 def run_seed_set(master_seed, run_key):
@@ -1216,121 +1219,221 @@ def export_experiment_csvs(experiment_dir, all_generations=True):
                          extra_columns=_csv_metadata(config, run))
 
 
+# columns of the motors-off replay CSVs (motors_off/run_XX.csv), and those added to the final-generation CSVs
+REPLAY_COLUMNS = ('run', 'gravity', 'generation', 'sim_num', 'simulated', 'n_joints', 'n_motor_joints',
+                  'recorded_fitness', 'motors_on', 'motors_off', 'motors_on_status', 'motors_off_status')
+MOTOR_CSV_COLUMNS = ('motors_on', 'motors_off')
+
+
+def replay_robot(robot, io_file, grav):
+    # simulates one robot with motors on, then off; robot = (sim_num, recorded fitness, somaline genome, agent_seed)
+    # the somaline genome already includes build errors, so it is developed with error rate 0
+    # agent_seed gives both replays the original neural noise
+    sim_num, recorded, genome, agent_seed = robot
+    result = {'sim_num': sim_num, 'simulated': 0, 'n_joints': 0, 'n_motor_joints': 0,
+              'recorded_fitness': recorded, 'motors_on': 0.0, 'motors_off': 0.0}
+    proto_parts, _ = initiate.setup_agent(genome, 0, RandomState(0))
+    parts_developed = develop.update_cycles(proto_parts)
+    frame_selection = develop.select_frame_parts(parts_developed)
+    if any([i == [] for i in frame_selection]):
+        return result
+    ann_selection = develop.select_ann_parts(parts_developed, frame_selection)
+    if any([i == [] for i in ann_selection]):
+        return result
+    blueprints = blueprint.all_parts_to_send(parts_developed, frame_selection, ann_selection)
+    joints = blueprints[1]
+    result.update(simulated=1, n_joints=len(joints),
+                  n_motor_joints=sum(1 for j in joints if j.motor))
+    record_file = os.path.join(io_file, 'sim_{}_robot.json'.format(sim_num))
+    for condition in ('motors_on', 'motors_off'):
+        if condition == 'motors_off':
+            blueprints[1] = [j._replace(motor=False) for j in joints]
+        if os.path.isfile(record_file):
+            os.remove(record_file)
+        export.export_all(*blueprints, sim_num, io_file)
+        result[condition] = simulate.run_simulation(io_file, sim_num, grav=grav, seed=agent_seed)
+        try:
+            with open(record_file) as fr:
+                result[condition + '_status'] = json.load(fr)['status']
+        except (OSError, ValueError):
+            result[condition + '_status'] = 'no_record'
+    return result
+
+
+def _write_csv(path, columns, rows):
+    # written under a temporary name first, so an interrupted write never looks finished
+    with open(path + '.tmp', 'w', newline='') as fw:
+        writer = csv.DictWriter(fw, fieldnames=columns)
+        writer.writeheader()
+        writer.writerows(rows)
+    os.replace(path + '.tmp', path)
+
+
+def _summarise_replay(run_name, gravity, rows):
+    # averages one run's robots (robots that failed to develop are left out)
+    sim = [r for r in rows if int(r['simulated'])]
+    recorded, on, off = (np.array([float(r[k]) for r in sim])
+                         for k in ('recorded_fitness', 'motors_on', 'motors_off'))
+    n = len(sim)
+    return {'run': run_name, 'gravity': gravity, 'robots_simulated': n,
+            'recorded_mean': recorded.mean() if n else 0.0,
+            'motors_on_mean': on.mean() if n else 0.0,
+            'motors_off_mean': off.mean() if n else 0.0,
+            'robots_unchanged': int(np.isclose(on, off, rtol=1e-6).sum()),
+            'robots_matching_record': int(np.isclose(on, recorded, rtol=1e-6).sum()),
+            'motors_off_not_ok': sum(r['motors_off_status'] != 'ok' for r in sim)}
+
+
+def motors_off_replay(experiment_dirs):
+    # replays each evolved run's final generation with motors on and off (same robots: no selection or mutation)
+    # writes run_XX.csv (one row per robot) and summary.csv (one row per run) to <experiment>/motors_off/
+    print("\nMotors-off replay of each final generation")
+    with mp.Pool(mp.cpu_count()) as pool:
+        for exp_dir in experiment_dirs:
+            with open(os.path.join(exp_dir, 'config.json')) as fr:
+                config = json.load(fr)
+            gravity, last = config['gravity'], config['generations'] - 1
+            out_dir = os.path.join(exp_dir, 'motors_off')
+            os.makedirs(out_dir, exist_ok=True)
+            summary = []
+            for run in config['run_plan']:
+                if run['type'] != 'evolved':
+                    continue   # the random-fitness run was never simulated
+                run_csv = os.path.join(out_dir, run['name'] + '.csv')
+                if os.path.isfile(run_csv):
+                    with open(run_csv, newline='') as fr:
+                        rows = list(csv.DictReader(fr))
+                else:
+                    conn = sqlite3.connect(os.path.join(exp_dir, run['name'], run['name'] + '.db'))
+                    robots = conn.execute('SELECT sim_num, fitness, somaline_genes, agent_seed FROM gen{} '
+                                          'ORDER BY sim_num'.format(last)).fetchall()
+                    conn.close()
+                    with tempfile.TemporaryDirectory() as tmp:
+                        rows = pool.map(partial(replay_robot, io_file=tmp + '/', grav=gravity), robots)
+                    rows = [dict(row, run=run['name'], gravity=gravity, generation=last) for row in rows]
+                    _write_csv(run_csv, REPLAY_COLUMNS, rows)
+                summary.append(_summarise_replay(run['name'], gravity, rows))
+            _write_csv(os.path.join(out_dir, 'summary.csv'), list(summary[0]), summary)
+            _add_motor_columns(exp_dir, config)
+            _print_replay(gravity, summary, out_dir)
+
+
+def _add_motor_columns(exp_dir, config):
+    # adds MOTOR_CSV_COLUMNS to each run's final-generation CSV (replacing them if already there)
+    # left blank for robots that were never simulated, including the whole random-fitness run
+    last = config['generations'] - 1
+    for run in config['run_plan']:
+        gen_csv = os.path.join(exp_dir, run['name'], '{}_gen{}.csv'.format(run['name'], last))
+        if not os.path.isfile(gen_csv):
+            print("  missing, motors-off columns not added:", gen_csv)
+            continue
+        replayed = {}
+        if run['type'] == 'evolved':
+            with open(os.path.join(exp_dir, 'motors_off', run['name'] + '.csv'), newline='') as fr:
+                replayed = {row['sim_num']: row for row in csv.DictReader(fr)}
+        with open(gen_csv, newline='') as fr:
+            reader = csv.DictReader(fr)
+            columns = [c for c in reader.fieldnames if c not in MOTOR_CSV_COLUMNS]
+            rows = [{c: row[c] for c in columns} for row in reader]
+        for row in rows:
+            row.update(dict.fromkeys(MOTOR_CSV_COLUMNS, ''))
+            if run['type'] == 'evolved':
+                robot = replayed[row['sim_num']]
+                if int(robot['simulated']):
+                    row.update(motors_on=robot['motors_on'], motors_off=robot['motors_off'])
+        _write_csv(gen_csv, columns + list(MOTOR_CSV_COLUMNS), rows)
+
+
+def _restore_motor_columns(experiment_dir):
+    # an export rewrites the final-generation CSVs, so put any saved motors-off columns back
+    if os.path.isfile(os.path.join(experiment_dir, 'motors_off', 'summary.csv')):
+        with open(os.path.join(experiment_dir, 'config.json')) as fr:
+            _add_motor_columns(experiment_dir, json.load(fr))
+
+
+def _print_replay(gravity, summary, out_dir):
+    # prints the comparison for one gravity
+    total = {k: sum(s[k] for s in summary) for k in ('robots_simulated', 'robots_unchanged',
+                                                     'robots_matching_record', 'motors_off_not_ok')}
+    print("\nGravity {}: mean fitness {:.2f} with motors on, {:.2f} with motors off".format(
+        gravity, np.mean([s['motors_on_mean'] for s in summary]),
+        np.mean([s['motors_off_mean'] for s in summary])))
+    print("  same score either way: {} of {} robots".format(
+        total['robots_unchanged'], total['robots_simulated']))
+    if total['motors_off_not_ok']:
+        print("  not scored normally with motors off (fitness 0; see motors_off_status): {} robots".format(
+            total['motors_off_not_ok']))
+    if total['robots_matching_record'] < total['robots_simulated']:
+        print("  WARNING: only {} of {} motors-on replays match the recorded fitness; were the settings "
+              "or code changed since the run?".format(
+                  total['robots_matching_record'], total['robots_simulated']))
+    print("  results:", out_dir)
+
+
+def parse_args():
+    # the same options and defaults as the legacy runit.py
+    p = argparse.ArgumentParser(description='Run a PyBullet EvoDevo experiment (headless).')
+    p.add_argument('experiment', nargs='?', default='gravity',
+                   choices=['gravity', 'error-rate', 'export-all', 'replay'],
+                   help='replay: show the robot in multi_evodevo/test.txt with graphics')
+    p.add_argument('folder', nargs='?', help='export-all: the experiment folder')
+    p.add_argument('--runs', type=int, default=10, help='evolved runs per condition')
+    p.add_argument('--generations', type=int, default=150)
+    p.add_argument('--agents', type=int, default=60)
+    p.add_argument('--gravity', type=int, nargs='+', default=None,
+                   help='default: -4 -7 -10 -13 -16 (error-rate and replay: -10)')
+    p.add_argument('--repro-error', type=float, nargs='+', default=[0.0005],
+                   help='reproduction error rate; list several for error-rate')
+    p.add_argument('--build-error', type=float, nargs='+', default=[0.0005],
+                   help='build error rate; list several for error-rate')
+    p.add_argument('--seed', type=int, default=3, help='master seed')
+    p.add_argument('--export-all-generations', action='store_true',
+                   help='CSV for every generation, not just the last')
+    p.add_argument('--skip-motors-off', action='store_true',
+                   help="don't replay the final generations with motors off at the end")
+    args = p.parse_args()
+    if args.experiment == 'export-all' and not args.folder:
+        p.error('export-all needs an experiment folder')
+    if args.experiment == 'gravity' and len(args.repro_error) + len(args.build_error) > 2:
+        p.error('use error-rate to test several error rates')
+    return args
+
+
+def replay_test_robot(gravity, agents):
+    # shows the robot in multi_evodevo/test.txt with graphics
+    # line 1: its somaline genome; line 2 (optional): its agent_seed from the same row (a bare
+    # integer, or "agent_seed=<n>"), needed to reproduce its neural noise exactly
+    with open(os.path.join(REPO_DIR, 'multi_evodevo', 'test.txt')) as fr:
+        lines = [line.strip() for line in fr if line.strip()]
+    seed = int(lines[1].split('=')[-1].split(':')[-1].strip()) if len(lines) > 1 else None
+    fitness = run_generation_graphic(gravity, lines[0], 0, agents, agent_seed=seed)
+    print("\nAgent fitness =", fitness)
+
+
 @do_cprofile
 def main():
-    # Ensure required directories exist
-    data_dir = '../data/'
-    io_dir = '../io/'
-
-    # NEW (2026-11-08): experiment-level settings
-    #   MASTER_SEED: every run's genomes, evolution seeds and the random run's
-    #       fitnesses derive from it
-    #   NUM_RUNS: evolved runs per condition; the experiment runs NUM_RUNS + 1
-    #       times (the last is the random-fitness run)
-    #   EXPORT_ALL_GENERATIONS: False = export only the final generation to CSV
-    MASTER_SEED = 42
-    NUM_RUNS = 10
-    EXPORT_ALL_GENERATIONS = False
-
-    thing_to_test = "1"#str(input("What type of experiment do you want to run? (Select one of the following)\n1. Gravi=[]ty\n2. Error Rate\n3. Test simulation with graphics (note: from an existing experiment)\n4. Export all generations of an existing experiment to CSV)\n")).lower()
-
-    if thing_to_test == "1" or thing_to_test == "2":
-        if not os.path.isdir(data_dir):
-            os.makedirs(data_dir)
-            print(f"✓ Created directory: {data_dir}")
-        if not os.path.isdir(io_dir):
-            os.makedirs(io_dir)
-            print(f"✓ Created directory: {io_dir}")
-
-        pop_num = 60#int(input("What population should be run? "))
-        gen_num = 150#int(input("How many generations should be run? "))
-        #num_trials = int(input("How many independent trials (reps) per condition? "))
-    
-
-    if thing_to_test == "1":
-        rep_er = 0.0005#float(input(
-            #"What reproduction error condition? "))
-        build_er = 0.0005#float(input(
-            #"What build error condition? "))
-        # NEW (2026-11-08): each gravity value has its own folder holding NUM_RUNS
-        # evolved runs + 1 random-fitness run, each in its own subfolder with CSVs
-        gravity_values = [-4, -7, -10, -13, -16]
-        # NEW (2026-11-09): runs loop outside the gravity loop (run_experiments);
-        # finished (run, gravity) pairs are skipped, so a stopped experiment resumes
-        run_experiments(MASTER_SEED, NUM_RUNS, gravity_values, gen_num, agents=pop_num,
-                        repro_er=rep_er, build_er=build_er,
-                        export_all_generations=EXPORT_ALL_GENERATIONS)
+    args = parse_args()
+    if args.experiment == 'export-all':
+        export_experiment_csvs(args.folder, all_generations=True)
+        _restore_motor_columns(args.folder)
         return 0
-
-
-    elif thing_to_test == "2":
-        rep_cond_start = int(input(
-            "Start with which reproduction error condition? "))
-        build_cond_start = int(input(
-            "Start with which build error condition? "))
-        rep_cond_end = int(input(
-            "End with which reproduction error condition? "))
-        build_cond_end = int(input(
-            "End with which build error condition? "))
-        for rep_er_cond in range(rep_cond_start, rep_cond_end+1, 5):
-            rep_er = rep_er_cond / 10000.
-            for build_er_cond in range(build_cond_start, build_cond_end+1, 5):
-                build_er = build_er_cond / 10000.
-                print("Start condition ", [rep_er, build_er])
-                # NEW (2026-11-08): one multi-run experiment per condition
-                run_experiment(MASTER_SEED, NUM_RUNS, -10, gen_num, agents=pop_num,
-                               repro_er=rep_er, build_er=build_er,
-                               export_all_generations=EXPORT_ALL_GENERATIONS)
+    if args.experiment == 'replay':
+        replay_test_robot(args.gravity[0] if args.gravity else -10, args.agents)
         return 0
+    gravity = args.gravity or ([-10] if args.experiment == 'error-rate'
+                               else [-4, -7, -10, -13, -16])
+    experiment_dirs = []
+    for repro_er in args.repro_error:
+        for build_er in args.build_error:
+            experiment_dirs += run_experiments(
+                args.seed, args.runs, gravity, args.generations,
+                agents=args.agents, repro_er=repro_er, build_er=build_er,
+                export_all_generations=args.export_all_generations)
+    if not args.skip_motors_off:
+        motors_off_replay(experiment_dirs)
+    return 0
 
 
-    elif thing_to_test == "3":
-        #str(input("Please ensure that the test file has the somaline gene code copied and pasted in."))
-
-        # line 1: the agent's somaline genome; line 2 (optional): its
-        # agent_seed from the same database/CSV row (a bare integer, or
-        # "agent_seed=<n>"), needed to reproduce its neural noise exactly
-        with open("../EVODEVO-MODELING/multi_evodevo/test.txt", "r") as file:
-            test_lines = [line.strip() for line in file if line.strip()]
-        somaline_genes = test_lines[0]
-        replay_seed = None
-        if len(test_lines) > 1:
-            replay_seed = int(test_lines[1].split('=')[-1].split(':')[-1].strip())
-
-        grav_val = -10#int(input(
-            #"What was the gravity condition? "))
-        num = 0#int(input(
-            #"Input the agent index (ex: 0 is the first agent). "))
-        total = 60#int(input(
-            #"Input the total number of agents during that trial. "))
-        fitness = run_generation_graphic(grav_val, somaline_genes, num, total,
-                                         agent_seed=replay_seed)
-        print("")
-        print("="*70)
-        print(f"Agent fitness = {fitness}")
-        print("="*70)
-        print("")
-        return 0
-
-
-    elif thing_to_test == "4":
-        # NEW (2026-11-08): export every generation of an existing experiment
-        experiment_dir = input("Experiment folder (e.g. ../data/experiments/<name>): ").strip()
-        export_experiment_csvs(experiment_dir, all_generations=True)
-        return 0
-
-
-    else:
-        return "Error. Stopping experiment"
-
-
-# Script to run 1 population through all conditions, serially
 if __name__ == '__main__':
-    # for some reason mutliprocessing was failing without freeze support :/
-    mp.freeze_support() 
-    # NEW (2026-11-08): `python runit.py export-all <experiment folder>` exports
-    # every generation of an existing experiment to CSV without running anything
-    if len(sys.argv) == 3 and sys.argv[1] == 'export-all':
-        export_experiment_csvs(sys.argv[2], all_generations=True)
-    else:
-        main()
+    mp.freeze_support()
+    main()

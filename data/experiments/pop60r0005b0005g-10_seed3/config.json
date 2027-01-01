@@ -1,0 +1,154 @@
+{
+  "experiment": "pop60r0005b0005g-10_seed3",
+  "created": "2026-12-30T11:59:01",
+  "git_commit": "2b161c3307164f2ea06ed6a236e5d5484fb8b90a",
+  "master_seed": 3,
+  "runs": 10,
+  "total_runs": 11,
+  "gravity": -10,
+  "generations": 150,
+  "agents": 60,
+  "genome_length": 18000,
+  "reproduction_error_rate": 0.0005,
+  "build_error_rate": 0.0005,
+  "random_run": "final run: robots are developed but not simulated; viable robots get fitness ~ U[0,1) from fitness_seed, robots that fail to develop get 0",
+  "csv_export": "final generation only",
+  "switches": {
+    "ROLL_MODE": "crr",
+    "ROLL_CRR": "0.25",
+    "SENSOR_HALF_ANGLE_DEG": "90",
+    "SENSOR_MODE": "tonic",
+    "SENSOR_TAU": "0.05",
+    "SETTLE_PERTURB": "1",
+    "SETTLE_REJECT_PENETRATION": "1",
+    "BODY_MASS_SCALE": "0.16666666666666666",
+    "JOINT_SPEED_BACKSTOP": "100",
+    "NEURON_SUBSTEPS": "auto",
+    "MUSCLE_EXCITATION": "graded",
+    "SERVO_GAIN_IN_TIME": "1",
+    "HILL_IMPLICIT": "1",
+    "SEGMENT_SIZE_RATIO": "2",
+    "NEURON_NOISE_SD": "0.1",
+    "NEURON_NOISE_TAU": "0.05",
+    "WIRE_WEIGHT_SCALE": "2.5464790894703255",
+    "FITNESS_MODE": "total",
+    "FITNESS_POINT": "com",
+    "HILL_VMAX": "12.0",
+    "MUSCLE_STRENGTH_SCALE": "16.0",
+    "OUTPUT_MAP": "pi",
+    "TROPHIC_WIRING": "1",
+    "MUSCLED_FREE_JOINTS": "1",
+    "WIRING_MODE": "affinity",
+    "PART_WIRES": "1",
+    "PART_WIRE_DIRECTION": "gene",
+    "TENDON": "1",
+    "JOINT_GAP_FRACTION": "0.12",
+    "FREE_RIGID_RULE": "threshold",
+    "FR_RIGID_THRESHOLD": "0.5",
+    "FR_PSEUDOCOUNT": "1.0",
+    "TENDON_STRAIN_MIN": "0.05",
+    "TENDON_STRAIN_MAX": "0.8",
+    "TENDON_STRAIN_MODE": "gene",
+    "BUILT_ONLY_WIRING": "1",
+    "RECIPROCAL_WIRING": "0"
+  },
+  "development_constants": {
+    "TROPHIC_WIRING": true,
+    "WIRE_OVERPRODUCTION": 1,
+    "MUSCLED_FREE_JOINTS": true,
+    "STRENGTH_MIN": 0.1,
+    "STRENGTH_MAX": 1.0,
+    "JOINT_MOUNT_INHIBITION": true,
+    "JOINT_MOUNT_EXCLUSION_RAD": 0.7853981633974483
+  },
+  "run_plan": [
+    {
+      "name": "run_01",
+      "type": "evolved",
+      "run_key": 1,
+      "genome_seed": 1645421708,
+      "evo_seed": 4294262074,
+      "fitness_seed": 3363538554
+    },
+    {
+      "name": "run_02",
+      "type": "evolved",
+      "run_key": 2,
+      "genome_seed": 3451799802,
+      "evo_seed": 283124244,
+      "fitness_seed": 1221903086
+    },
+    {
+      "name": "run_03",
+      "type": "evolved",
+      "run_key": 3,
+      "genome_seed": 118549108,
+      "evo_seed": 3971833678,
+      "fitness_seed": 3960642921
+    },
+    {
+      "name": "run_04",
+      "type": "evolved",
+      "run_key": 4,
+      "genome_seed": 2942680743,
+      "evo_seed": 246442485,
+      "fitness_seed": 2640525509
+    },
+    {
+      "name": "run_05",
+      "type": "evolved",
+      "run_key": 5,
+      "genome_seed": 523213049,
+      "evo_seed": 4084945077,
+      "fitness_seed": 4184943187
+    },
+    {
+      "name": "run_06",
+      "type": "evolved",
+      "run_key": 6,
+      "genome_seed": 2426322228,
+      "evo_seed": 2281320379,
+      "fitness_seed": 4173793126
+    },
+    {
+      "name": "run_07",
+      "type": "evolved",
+      "run_key": 7,
+      "genome_seed": 957805864,
+      "evo_seed": 1543602239,
+      "fitness_seed": 852575466
+    },
+    {
+      "name": "run_08",
+      "type": "evolved",
+      "run_key": 8,
+      "genome_seed": 3907547549,
+      "evo_seed": 3737893442,
+      "fitness_seed": 4269270323
+    },
+    {
+      "name": "run_09",
+      "type": "evolved",
+      "run_key": 9,
+      "genome_seed": 753409714,
+      "evo_seed": 741963747,
+      "fitness_seed": 678408790
+    },
+    {
+      "name": "run_10",
+      "type": "evolved",
+      "run_key": 10,
+      "genome_seed": 527577828,
+      "evo_seed": 3683839654,
+      "fitness_seed": 3704533633
+    },
+    {
+      "name": "run_11_random",
+      "type": "random",
+      "run_key": 0,
+      "genome_seed": 819382448,
+      "evo_seed": 3364253229,
+      "fitness_seed": 3106772467
+    }
+  ]
+}

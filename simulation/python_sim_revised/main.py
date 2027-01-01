@@ -104,11 +104,12 @@ def load_blueprints_from_file(filename, file_type): ###
                 )
                 sensor_count = sensor_count + 1
                 results.append(sensor)
-    print("")
-    print("sensors : " + str(sensor_count))
-    print("bodies : " + str(body_count))
-    print("joints : " + str(joint_count))
-    print("")
+    # for debugging
+    # print("")
+    # print("sensors : " + str(sensor_count))
+    # print("bodies : " + str(body_count))
+    # print("joints : " + str(joint_count))
+    # print("")
     return results
 
 

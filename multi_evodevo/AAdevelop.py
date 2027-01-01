@@ -34,6 +34,8 @@ import sys
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
+# the engine package lives in simulation/python_sim_revised
+sys.path.insert(0, os.path.join(_REPO_ROOT, "simulation", "python_sim_revised"))
 from engine.AA_sim_config import WiringConfig
 
 # NEW (2026-12-13, wire overproduction experiment): overproduce wires, then let

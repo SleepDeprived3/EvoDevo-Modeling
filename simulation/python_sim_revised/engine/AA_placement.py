@@ -233,11 +233,13 @@ class PlacementMixin:
                     if np.linalg.norm(fallback) < 1e-9:
                         fallback = np.array([0.0, 0.0, 1.0])
                     mount_dir = fallback / np.linalg.norm(fallback)
+                    '''
                     print(
                         f"WARNING: body {child_id} originally coincided with "
                         f"parent {parent_id}; falling back to joint axis for "
                         "mount direction."
                     )
+                    '''
                 else:
                     mount_dir = mount_dir / norm
 
@@ -390,6 +392,7 @@ class PlacementMixin:
                 joint.genome_limits_were_inverted = joint.lower_limit > joint.upper_limit
                 if joint.genome_limits_were_inverted:
                     joint.lower_limit, joint.upper_limit = joint.upper_limit, joint.lower_limit
+                    '''
                     print(
                         f"WARNING: joint {joint.id} (parent {parent_id} -> "
                         f"child {child_id}) had an inverted evolved range "
@@ -399,6 +402,7 @@ class PlacementMixin:
                         f"Left unrepaired, this joint would ignore its ANN "
                         f"input entirely (see the comment above this print)."
                     )
+                    '''
 
                 original_lower, original_upper = joint.lower_limit, joint.upper_limit
                 clamped_lower, clamped_upper = _clamp_range_to_safe_swing(
@@ -415,6 +419,7 @@ class PlacementMixin:
                     joint.lower_limit = clamped_lower
                     joint.upper_limit = clamped_upper
                     if theta_max < CONFIG.placement.min_usable_swing_rad:
+                        '''
                         print(
                             f"WARNING: joint {joint.id} (parent {parent_id} -> "
                             f"child {child_id}) has essentially no geometrically "
@@ -425,6 +430,7 @@ class PlacementMixin:
                             f"its evolved range [{original_lower:.3f}, "
                             f"{original_upper:.3f}]."
                         )
+                        '''
 
                 if joint.is_rigid:
                     # zero-width range: the clamp above maps the lock angle L
